@@ -76,7 +76,7 @@ final readonly class ExampleFile
                 ? JsonValue::decode($contents)
                 : Yaml::parse($contents);
         } catch (JsonException|ParseException $exception) {
-            return new self($resolved, null, self::INVALID, $exception->getMessage());
+            return new self($resolved, null, self::INVALID, $exception instanceof ParseException && YamlExpansion::refused($exception) ? YamlExpansion::REASON : $exception->getMessage());
         }
 
         // Parsing is not the same as being publishable. YAML has spellings JSON does not — `.nan` and

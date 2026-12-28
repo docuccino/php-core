@@ -83,6 +83,16 @@ it('reports a payload it cannot parse instead of half-decoding it', function (st
     'a yaml tab' => ['broken.yaml', "root:\n\t- indented with a tab\n"],
 ]);
 
+it('says what to write instead when the aliases repeat too much, not which parser argument to raise', function (): void {
+    file_put_contents($this->base.'/aliases.yaml', "a: &a [1]\nb:\n".str_repeat("  - *a\n", 5_000));
+
+    $read = ExampleFile::read($this->base, 'aliases.yaml');
+
+    expect($read->error)->toBe(ExampleFile::INVALID)
+        ->and($read->detail)->toContain('write the values out instead')
+        ->and($read->detail)->not->toContain('constructor');
+});
+
 it('quotes a parser raw, and is made safe by the diagnostic that carries it', function (): void {
     // The detail has one destination and it is a diagnostic, so it is stated as the parser said it —
     // escaping here as well would be the per-producer call the constructor exists to retire, and a

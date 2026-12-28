@@ -7,6 +7,7 @@ namespace Docuccino\Core\Config;
 use Docuccino\Core\Diagnostics\Diagnostic;
 use Docuccino\Core\Diagnostics\Severity;
 use Docuccino\Core\Support\Arr;
+use Docuccino\Core\Support\YamlExpansion;
 use Symfony\Component\Yaml\Exception\ParseException;
 use Symfony\Component\Yaml\Yaml;
 
@@ -164,6 +165,10 @@ final class ConfigFile
         try {
             $value = Yaml::parse($contents, self::FLAGS);
         } catch (ParseException $exception) {
+            if (YamlExpansion::refused($exception)) {
+                return self::overexpanded();
+            }
+
             return new self([], self::INVALID, [new Diagnostic(
                 severity: Severity::Error,
                 code: 'config.file-invalid',
@@ -199,15 +204,7 @@ final class ConfigFile
         // shared structure, by a count that visits members without copying one and stops at the
         // bound rather than at the end.
         if (self::oversized($value)) {
-            return new self([], self::INVALID, [new Diagnostic(
-                severity: Severity::Error,
-                code: 'config.file-invalid',
-                message: sprintf(
-                    '%s expands to more settings than a configuration can hold, so the document is built from defaults alone.',
-                    self::NAME,
-                ),
-                help: 'This is what a YAML alias (`*name`) repeated inside an anchor does — it multiplies at every level. Write the settings out instead.',
-            )]);
+            return self::overexpanded();
         }
 
         // Absent and present-null stay different all the way through, so nothing is stripped here.
@@ -218,6 +215,20 @@ final class ConfigFile
         $settled = self::settled($value, '', $diagnostics);
 
         return new self(Arr::stringKeyed($settled), null, $diagnostics);
+    }
+
+    /** Refused by the parser's own bound or by {@see MAX_VALUES}, whichever the file meets first. */
+    private static function overexpanded(): self
+    {
+        return new self([], self::INVALID, [new Diagnostic(
+            severity: Severity::Error,
+            code: 'config.file-invalid',
+            message: sprintf(
+                '%s expands to more settings than a configuration can hold, so the document is built from defaults alone.',
+                self::NAME,
+            ),
+            help: 'This is what a YAML alias (`*name`) repeated inside an anchor does — it multiplies at every level. Write the settings out instead.',
+        )]);
     }
 
     /**

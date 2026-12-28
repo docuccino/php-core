@@ -258,7 +258,8 @@ it('counts every key the installed parser reads as a merge as one the text could
     }
 
     // Every admitted release merges at a plain key in both styles, so a probe that saw no merge proved nothing.
-    expect($merging)->toBeGreaterThanOrEqual(13);
+    // From 7.4.24 and 8.1.12 one spelling fewer does: `{<< b: *m}` is the key it says.
+    expect($merging)->toBeGreaterThanOrEqual(12);
 });
 
 it('scales the cap down with the separators its text spells, admitting exactly as many aliases as it states', function (string $padding, ?int $boundary) use ($cap): void {

@@ -7,6 +7,7 @@ namespace Docuccino\Core\Reader;
 use DateTimeInterface;
 use Docuccino\Core\Canonical\CanonicalJsonSerializer;
 use Docuccino\Core\Contract\Pointer;
+use Docuccino\Core\Support\YamlExpansion;
 use Error;
 use JsonException;
 use stdClass;
@@ -181,6 +182,16 @@ final class DocumentDecoder
                     'The document names more than %d YAML aliases to a map or a list, the most a document of its size may name where its text could spell a merge key (<<): each merge copies the whole map it names while the document is parsed. Remove its merge keys, or upload it as JSON.',
                     $aliases,
                 ), $line > 0 ? $line : null, $exception);
+            }
+
+            // Its cap on what aliases expand to, which releases from 7.4.24 and 8.1.12 have, says the same.
+            if (YamlExpansion::refused($exception)) {
+                throw new UnreadableDocumentException(
+                    ReadFailure::AliasExpansion,
+                    'The document\'s YAML aliases repeat a block far more often than any document needs, so it was refused rather than expanded.',
+                    $line > 0 ? $line : null,
+                    $exception,
+                );
             }
 
             throw new UnreadableDocumentException(

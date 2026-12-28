@@ -185,12 +185,16 @@ final class RouteContext
         }
 
         $finalizers = $this->extensions->errorResponseFinalizers;
-        $components = $finalizers === [] ? null : $this->components->snapshot();
-        $notes = $finalizers === [] ? null : $this->notes->snapshot();
+        if ($finalizers === []) {
+            return $this->render($throw, $translated);
+        }
+
+        $components = $this->components->snapshot();
+        $notes = $this->notes->snapshot();
 
         $mapped = $this->render($throw, $translated);
-        if ($mapped === null || $components === null || $notes === null) {
-            return $mapped;
+        if ($mapped === null) {
+            return null;
         }
 
         foreach ($finalizers as $finalizer) {
