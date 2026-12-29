@@ -16,6 +16,9 @@ interface DeclaredTypeParser
 {
     public function parseDeclared(string $type): DType;
 
-    /** The same reading, with an unqualified class name resolved as `$file` would. Reads the file once, here. */
+    /**
+     * The same reading, with an unqualified class name resolved as `$file` would: the file the declaration is written
+     * in, which is not always the action's. Each parser reads a file once.
+     */
     public function forFile(?string $file): self;
 }

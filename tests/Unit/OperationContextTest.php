@@ -31,18 +31,5 @@ it('answers with what the route context holds', function (): void {
         ->and($narrow($route)->document())->toBe($route->document)
         ->and($narrow($route)->components())->toBe($route->components)
         ->and($narrow($route)->pathParameters())->toBe(['gadget'])
-        ->and($narrow($route)->operationId())->toBe('op_gadget')
-        ->and($narrow($route)->actionFile())->toBe('/app/GadgetController.php');
-});
-
-it('has no action file where the action has none, rather than an empty name', function (): void {
-    $route = new RouteContext(
-        route: new RouteDescriptor(['GET'], '/gadgets'),
-        actionRef: new ActionRef('', null, 'index'),
-        attributes: new AttributeSet,
-        engine: new StubTypeEngine,
-        document: new DocumentConfig('default', []),
-    );
-
-    expect($route->actionFile())->toBeNull();
+        ->and($narrow($route)->operationId())->toBe('op_gadget');
 });

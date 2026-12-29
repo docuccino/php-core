@@ -40,6 +40,7 @@ it('resolves a declared return against the imports of the file the method is wri
     )],
     // A trait's method is reported as the using class's; its docblock is still read in the trait's file.
     'a trait method, read against the trait file' => ['fromTrait', new EnumT(SampleStatus::class, ['Draft', 'Published'])],
+    'self, which is the class the method is written in' => ['itself', new ListT(new ClassT(Returning::class))],
     'no docblock' => ['undeclared', null],
     'a docblock with no tag' => ['prose', null],
 ]);

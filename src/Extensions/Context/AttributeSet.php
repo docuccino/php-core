@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Docuccino\Core\Extensions\Context;
 
+use WeakMap;
+
 /**
  * The attributes discovered on a route's action, with method-over-class precedence. Generic over
  * attribute instances — it imports no concrete attribute class, so it stays framework- and
@@ -12,7 +14,7 @@ namespace Docuccino\Core\Extensions\Context;
  * Precedence is positional: entries are appended most-specific first, so {@see first()} returns the
  * most specific instance and {@see all()} lists them in that order. Each entry also records whether it
  * was INHERITED from an enclosing scope rather than written on the subject itself, which is what
- * {@see direct()} filters on.
+ * {@see direct()} filters on, and the file it is written in ({@see fileOf()}).
  */
 final class AttributeSet
 {
@@ -24,18 +26,40 @@ final class AttributeSet
     private array $inherited;
 
     /**
+     * The file an instance is written in, where that is known.
+     *
+     * @var WeakMap<object, string>
+     */
+    private WeakMap $files;
+
+    /**
      * @param  list<object>  $attributes  most-specific first (method-level before class-level)
      */
     public function __construct(
         private array $attributes = [],
     ) {
         $this->inherited = array_fill(0, count($attributes), false);
+        $this->files = new WeakMap;
     }
 
-    public function add(object $attribute, bool $inherited = false): void
+    public function add(object $attribute, bool $inherited = false, ?string $file = null): void
     {
         $this->attributes[] = $attribute;
         $this->inherited[] = $inherited;
+        if ($file !== null) {
+            $this->files[$attribute] = $file;
+        }
+    }
+
+    /**
+     * The file one of the set's own instances is written in, which the short names in it resolve against: a base
+     * controller's or a trait's as readily as the action's. Null where unknown. Absolute, so never published.
+     *
+     * @internal
+     */
+    public function fileOf(object $attribute): ?string
+    {
+        return $this->files[$attribute] ?? null;
     }
 
     /**

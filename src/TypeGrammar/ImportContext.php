@@ -9,6 +9,7 @@ use PhpParser\Node\Stmt\GroupUse;
 use PhpParser\Node\Stmt\Namespace_;
 use PhpParser\Node\Stmt\Use_;
 use PhpParser\ParserFactory;
+use ReflectionClass;
 use Throwable;
 
 /**
@@ -21,11 +22,13 @@ use Throwable;
 final class ImportContext
 {
     /**
-     * @param  array<string, string>  $uses  lower-cased alias/short name → FQCN (no leading slash)
+     * @param  array<string, string>  $uses  alias/short name, as written → FQCN (no leading slash)
+     * @param  array<string, string>  $relative  `self`, `static` and `parent` → FQCN, where the class is known
      */
     private function __construct(
         private readonly array $uses,
         private readonly ?string $namespace,
+        private readonly array $relative = [],
     ) {}
 
     public static function none(): self
@@ -53,8 +56,28 @@ final class ImportContext
         return $ast === null ? self::none() : self::fromStatements($ast);
     }
 
-    /** Resolve an unqualified name the way PHP would in this file: alias/import, else same-namespace. */
-    public function resolve(string $name): string
+    /**
+     * The same imports, read from inside `$class`, so `self`, `static` and `parent` name a class too. `static`
+     * may be a subclass, which is still a `$class`.
+     *
+     * @param  ReflectionClass<object>  $class
+     */
+    public function within(ReflectionClass $class): self
+    {
+        $parent = $class->getParentClass();
+
+        return new self($this->uses, $this->namespace, [
+            'self' => $class->getName(),
+            'static' => $class->getName(),
+            ...($parent === false ? [] : ['parent' => $parent->getName()]),
+        ]);
+    }
+
+    /**
+     * Resolve an unqualified name the way PHP would in this file: alias/import, else same-namespace. PHP reads an alias
+     * in any case; `$exactCase` takes only the one written.
+     */
+    public function resolve(string $name, bool $exactCase = false): string
     {
         $name = trim($name);
         if ($name === '') {
@@ -65,12 +88,17 @@ final class ImportContext
             return ltrim($name, '\\');
         }
 
+        $relative = $this->relative[strtolower($name)] ?? null;
+        if ($relative !== null) {
+            return $relative;
+        }
+
         $segments = explode('\\', $name);
         $head = $segments[0];
-        $key = strtolower($head);
+        $import = $exactCase ? $this->uses[$head] ?? null : array_change_key_case($this->uses)[strtolower($head)] ?? null;
 
-        if (isset($this->uses[$key])) {
-            return ltrim($this->uses[$key].substr($name, strlen($head)), '\\');
+        if ($import !== null) {
+            return ltrim($import.substr($name, strlen($head)), '\\');
         }
 
         // A single un-imported segment falls back to the file's namespace, as PHP does. A name that already
@@ -108,7 +136,7 @@ final class ImportContext
         foreach ($statements as $statement) {
             if ($statement instanceof Use_ && $statement->type === Use_::TYPE_NORMAL) {
                 foreach ($statement->uses as $use) {
-                    $uses[strtolower($use->getAlias()->toString())] = $use->name->toString();
+                    $uses[$use->getAlias()->toString()] = $use->name->toString();
                 }
 
                 continue;
@@ -118,7 +146,7 @@ final class ImportContext
                 $prefix = $statement->prefix->toString();
                 foreach ($statement->uses as $use) {
                     if ($use->type === Use_::TYPE_UNKNOWN || $use->type === Use_::TYPE_NORMAL) {
-                        $uses[strtolower($use->getAlias()->toString())] = $prefix.'\\'.$use->name->toString();
+                        $uses[$use->getAlias()->toString()] = $prefix.'\\'.$use->name->toString();
                     }
                 }
             }

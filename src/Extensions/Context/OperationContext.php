@@ -34,12 +34,6 @@ interface OperationContext
     /** The operation's stable `x-docuccino.id`, where the pipeline has minted one. */
     public function operationId(): ?string;
 
-    /**
-     * The file the action is written in, which the short names in its attributes resolve against; null where unknown.
-     * Absolute, so never published: {@see actionSource()} is what a document may carry.
-     */
-    public function actionFile(): ?string;
-
     /** Where to say a contribution read off the action came from; null where it can't be placed. */
     public function actionSource(): ?Source;
 

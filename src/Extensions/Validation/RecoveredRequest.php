@@ -9,6 +9,7 @@ use Docuccino\Attributes\QueryParameter;
 use Docuccino\Core\Diagnostics\Diagnostic;
 use Docuccino\Core\Draft\OperationDraft;
 use Docuccino\Core\Draft\SchemaNotes;
+use Docuccino\Core\Extensions\Context\AttributeSet;
 use Docuccino\Core\Extensions\Context\RouteContext;
 use Docuccino\Core\Extensions\Schema\ClassAnnotations;
 use Docuccino\Core\Extensions\Schema\ClassDeclarations;
@@ -205,11 +206,13 @@ final class RecoveredRequest
             return [];
         }
 
-        $declarations = [...$context->attributes->all(BodyParameter::class), ...self::declaredOn($sourceClass, $context)[0]];
+        $onType = self::declaredOn($sourceClass, $context)[0];
+        $written = self::writtenOn($sourceClass, $onType);
         $names = [];
-        foreach ($declarations as $declaration) {
+        foreach ([...$context->attributes->all(BodyParameter::class), ...$onType] as $declaration) {
+            $file = $context->attributes->fileOf($declaration) ?? $written->fileOf($declaration);
             // Converted only where it names an object it could adopt, so no other declaration is read twice.
-            if (TaggedBranches::adoptable($result->variants, [$declaration->name]) !== [] && $this->fields->namesUnion($declaration, $context->requestConverter(), $context->components)) {
+            if (TaggedBranches::adoptable($result->variants, [$declaration->name]) !== [] && $this->fields->namesUnion($declaration, $context->requestConverter(), $context->components, $file)) {
                 $names[] = $declaration->name;
             }
         }
@@ -265,6 +268,7 @@ final class RecoveredRequest
             $context->requestConverter(),
             ClassNames::publishable($sourceClass),
             components: $context->components,
+            written: self::writtenOn($sourceClass, $declarations),
         );
 
         return [$schema, $declaredRequired, [...$diagnostics, ...$hintDiagnostics, ...$unreadable, ...$fieldDiagnostics]];
@@ -301,6 +305,23 @@ final class RecoveredRequest
         [$declared, $unreadable] = ClassDeclarations::of($sourceClass, BodyParameter::class);
 
         return [self::documentsBody($context) ? $declared : [], $unreadable];
+    }
+
+    /**
+     * The type's own declarations with the file they are written in, which is the class's: PHP does not
+     * inherit a class attribute, so none of them can come from a parent.
+     *
+     * @param  list<BodyParameter>  $declarations
+     */
+    private static function writtenOn(?string $sourceClass, array $declarations): AttributeSet
+    {
+        $file = DeclarationFiles::of($sourceClass)[0] ?? null;
+        $set = new AttributeSet;
+        foreach ($declarations as $declaration) {
+            $set->add($declaration, file: $file);
+        }
+
+        return $set;
     }
 
     /**
@@ -383,6 +404,7 @@ final class RecoveredRequest
                 $context->requestConverter(),
                 ClassNames::publishable($sourceClass),
                 components: $context->components,
+                written: self::writtenOn($sourceClass, $held),
             );
             $declaredRequired = $declaredRequired || $heldRequired;
             foreach ($diagnostics as $diagnostic) {

@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Docuccino\Core\Inference\DType\ArrayShapeField;
 use Docuccino\Core\Inference\DType\ArrayShapeT;
 use Docuccino\Core\Inference\DType\ClassT;
+use Docuccino\Core\Inference\DType\DType;
 use Docuccino\Core\Inference\DType\EnumT;
 use Docuccino\Core\Inference\DType\IntersectionT;
 use Docuccino\Core\Inference\DType\ListT;
@@ -14,6 +15,7 @@ use Docuccino\Core\Inference\DType\NullT;
 use Docuccino\Core\Inference\DType\ScalarT;
 use Docuccino\Core\Inference\DType\UnionT;
 use Docuccino\Core\Inference\DType\UnknownT;
+use Docuccino\Core\Support\Fqcn;
 use Docuccino\Core\Tests\Fixtures\PinnedRequestClass;
 use Docuccino\Core\Tests\Fixtures\SampleStatus;
 use Docuccino\Core\TypeGrammar\ImportContext;
@@ -256,7 +258,8 @@ it('reads a declared `object` as the free-form map, wherever in the type string 
 
 it('leaves every other declared type to the one grammar', function (string $type): void {
     // Compared against `parse()` itself rather than against a second expectation, so the declared
-    // reading cannot quietly fork from the inferred one for anything but the word above.
+    // reading cannot quietly fork from the inferred one for anything but the word above
+    // and a name no class answers to, which has a test of its own.
     $parser = new TypeStringParser;
 
     expect($parser->parseDeclared($type))->toEqual($parser->parse($type));
@@ -286,7 +289,7 @@ it('leaves every other declared type to the one grammar', function (string $type
         'an array shape' => 'array{id: int, name?: string}',
         'a const string literal' => "'draft'",
         'a const int literal' => '42',
-        'a class name' => 'App\\Models\\User',
+        'a class name' => Fqcn::class,
         'an enum name' => SampleStatus::class,
         'the empty string' => '',
     ];
@@ -525,21 +528,76 @@ it('maps nullable, union and intersection composites', function (): void {
 });
 
 it('reads a declared type as the file it is bound to would', function (): void {
-    $file = tempnam(sys_get_temp_dir(), 'imports');
-    copy(dirname(__DIR__).'/Fixtures/ImportSample.php', $file);
+    $file = (string) tempnam(sys_get_temp_dir(), 'imports');
+    file_put_contents($file, '<?php namespace Docuccino\Core\Tests\Fixtures; use DateTimeImmutable as Moment; use Docuccino\Core\{Support\Fqcn, Inference\DType\NullT as Nothing}; final class Bound {}');
 
     $parser = new TypeStringParser;
     $bound = $parser->forFile($file);
     // One declaration site reads many types, so the file is read when it is named and not once per type.
     unlink($file);
 
-    expect($bound->parseDeclared('MfaChallengeData'))->toEqual(new ClassT('App\\Data\\MfaChallengeData'))
-        ->and($bound->parseDeclared('LocalData'))->toEqual(new ClassT('Docuccino\\Sample\\Http\\LocalData'))
+    $enum = new EnumT(SampleStatus::class, ['Draft', 'Published']);
+
+    expect($bound->parseDeclared('Moment'))->toEqual(new ClassT(DateTimeImmutable::class))
+        ->and($bound->parseDeclared('SampleStatus'))->toEqual($enum)
+        ->and($bound->parseDeclared('Fqcn'))->toEqual(new ClassT(Fqcn::class))
+        ->and($bound->parseDeclared('Nothing'))->toEqual(new ClassT(NullT::class))
         ->and($bound->parseDeclared('object'))->toEqual($parser->parseDeclared('object'))
-        ->and($bound instanceof TypeStringParser ? $bound->parse('LocalData') : null)->toEqual(new ClassT('Docuccino\\Sample\\Http\\LocalData'))
-        // Binding hands back another reader: the one asked stays unbound, and no file is no imports.
-        ->and($parser->parseDeclared('LocalData'))->toEqual(new ClassT('LocalData'))
-        ->and($parser->forFile(null)->parseDeclared('LocalData'))->toEqual(new ClassT('LocalData'));
+        ->and($bound->parse('LocalData'))->toEqual(new ClassT('Docuccino\\Core\\Tests\\Fixtures\\LocalData'))
+        // Asked again, it is the parser already read; the one asked stays unbound, and no file is no imports.
+        ->and($parser->forFile($file))->toBe($bound)
+        ->and($parser->parseDeclared('SampleStatus'))->toEqual(new ArrayShapeT([], isObject: true))
+        ->and($parser->forFile(null)->parseDeclared(SampleStatus::class))->toEqual($enum);
+});
+
+it('takes a declared name as written where only that names a class', function (): void {
+    $bound = (new TypeStringParser)->forFile(dirname(__DIR__).'/Fixtures/ImportSample.php');
+
+    // `Foo::class` in an attribute is a full name with no slash, so a global class looks like a neighbour.
+    expect($bound->parseDeclared('DateTimeImmutable'))->toEqual(new ClassT('DateTimeImmutable'))
+        ->and($bound->parseDeclared('DateTimeInterface'))->toEqual(new ClassT('DateTimeInterface'))
+        ->and($bound->parseDeclared('object{a: int}&stdClass'))->toEqual((new TypeStringParser)->parseDeclared('object{a: int}'))
+        // Read off code rather than declared, a name is only ever what PHP makes of it.
+        ->and($bound->parse('DateTimeImmutable'))->toEqual(new ClassT('Docuccino\\Sample\\Http\\DateTimeImmutable'));
+});
+
+/*
+ * PHP answers for a loaded class under any case, and for one not loaded yet wherever the disk ignores case. So a declared
+ * name has to be the class's own, or the document would depend on what was built first and on whose machine.
+ */
+it('reads a declared name that is no class\'s own as an object, and nothing that could be looked up again', function (string $type): void {
+    expect(enum_exists(SampleStatus::class))->toBeTrue();
+    if (! class_exists('SomeFacade', false)) {
+        class_alias(SampleStatus::class, 'SomeFacade');
+    }
+
+    $object = new ArrayShapeT([], isObject: true);
+    $bound = (new TypeStringParser)->forFile(dirname(__DIR__).'/Fixtures/ImportSample.php');
+
+    expect($bound->parseDeclared($type))->toEqual($object)
+        ->and($bound->parseDeclared("list<{$type}>"))->toEqual(new ListT($object))
+        ->and($bound->parseDeclared("{$type}<int>"))->toEqual($object)
+        ->and((new TypeStringParser)->parseDeclared($type))->toEqual($object);
+})->with([
+    'an import in another case' => ['samplestatus'],
+    'a full name in another case' => ['docuccino\\core\\tests\\fixtures\\SampleStatus'],
+    'the same, with its slash' => ['\\Docuccino\\Core\\Tests\\Fixtures\\samplestatus'],
+    'a global class in another case' => ['datetimeimmutable'],
+    'a short alias, as a facade\'s is' => ['SomeFacade'],
+    'a class that is not there' => ['Missing'],
+]);
+
+it('keeps a namespaced alias an author names, which is a class by another name and not a slip of case', function (): void {
+    if (! class_exists('Aliased\\Status', false)) {
+        class_alias(SampleStatus::class, 'Aliased\\Status');
+    }
+
+    // An enum by any name is published as the enum, and `Status::class` writes no leading slash.
+    $enum = (new TypeStringParser)->parseDeclared(SampleStatus::class);
+    $bound = (new TypeStringParser)->forFile(dirname(__DIR__).'/Fixtures/ImportSample.php');
+
+    expect($bound->parseDeclared('Aliased\\Status')::class)->toBe($enum::class)
+        ->and($bound->parseDeclared('\\Aliased\\Status')->cases)->toEqual($enum->cases);
 });
 
 it('resolves unqualified class names against a file import context', function (): void {
@@ -561,3 +619,18 @@ it('resolves unqualified class names against a file import context', function ()
 it('leaves short class names unqualified without an import context (back-compat)', function (): void {
     expect(parseType('MfaChallengeData'))->toEqual(new ClassT('MfaChallengeData'));
 });
+
+it('reads self, static and parent as a class only where it is told which one it is inside', function (string $type, ?ReflectionClass $within, DType $expected): void {
+    $imports = ImportContext::forFile(dirname(__DIR__).'/Fixtures/ImportSample.php');
+
+    expect((new TypeStringParser)->parse($type, $within === null ? $imports : $imports->within($within)))->toEqual($expected);
+})->with([
+    'self' => ['self', new ReflectionClass(LogicException::class), new ClassT('LogicException')],
+    'static' => ['static', new ReflectionClass(LogicException::class), new ClassT('LogicException')],
+    'parent' => ['parent', new ReflectionClass(LogicException::class), new ClassT('Exception')],
+    // PHP reads the three words in any case.
+    'any case' => ['list<SELF>', new ReflectionClass(LogicException::class), new ListT(new ClassT('LogicException'))],
+    // Neither names a class, so each stays a name nothing loads.
+    'parent of a class with none' => ['parent', new ReflectionClass(ArrayObject::class), new ClassT('Docuccino\\Sample\\Http\\parent')],
+    'no class given' => ['self', null, new ClassT('Docuccino\\Sample\\Http\\self')],
+]);

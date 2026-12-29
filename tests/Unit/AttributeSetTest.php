@@ -39,3 +39,14 @@ it('counts a constructor-supplied declaration as declared on the subject', funct
 
     expect($set->direct(Description::class))->toBe([$own]);
 });
+
+it('knows the file each instance is written in, two equal ones apart', function (): void {
+    $set = new AttributeSet([$unplaced = new Description(text: 'Same words.')]);
+    $set->add($own = new Description(text: 'Same words.'), file: '/app/Action.php');
+    $set->add($inherited = new Description(text: 'Same words.'), inherited: true, file: '/app/Base.php');
+
+    expect($set->fileOf($own))->toBe('/app/Action.php')
+        ->and($set->fileOf($inherited))->toBe('/app/Base.php')
+        ->and($set->fileOf($unplaced))->toBeNull()
+        ->and($set->fileOf(new Description(text: 'Same words.')))->toBeNull();
+});

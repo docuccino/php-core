@@ -35,4 +35,10 @@ final class Returning
     {
         return 1;
     }
+
+    /** @return list<self> */
+    public function itself(): array
+    {
+        return [];
+    }
 }

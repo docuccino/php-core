@@ -35,6 +35,7 @@ use PHPStan\PhpDocParser\Ast\Type\NullableTypeNode;
 use PHPStan\PhpDocParser\Ast\Type\ObjectShapeNode;
 use PHPStan\PhpDocParser\Ast\Type\TypeNode;
 use PHPStan\PhpDocParser\Ast\Type\UnionTypeNode;
+use ReflectionClass;
 use stdClass;
 
 /**
@@ -50,6 +51,9 @@ final class TypeStringParser implements DeclaredTypeParser
     /** What {@see parseDeclared()} resolves names against when it is handed no imports of its own. */
     private ?ImportContext $imports = null;
 
+    /** @var array<string, self> file → the parser bound to it */
+    private array $bound = [];
+
     public function __construct(private readonly PhpDocParserStack $stack = new PhpDocParserStack) {}
 
     /**
@@ -63,6 +67,8 @@ final class TypeStringParser implements DeclaredTypeParser
      * `array` is deliberately NOT in here. Laravel's own vocabulary shows the ambiguity is real — a PHP
      * array is a JSON array or a JSON object — so the word decides nothing an author could be held to,
      * and `list<T>` or `array<string, T>` says which they meant.
+     *
+     * A class name is held to more here too: {@see resolveClass()}.
      */
     public function parseDeclared(string $type, ?ImportContext $imports = null): DType
     {
@@ -75,10 +81,14 @@ final class TypeStringParser implements DeclaredTypeParser
     }
 
     /** @internal */
-    public function forFile(?string $file): DeclaredTypeParser
+    public function forFile(?string $file): self
     {
-        $bound = new self($this->stack);
-        $bound->imports = ImportContext::forFile($file);
+        $bound = $this->bound[$file ?? ''] ?? null;
+        if ($bound === null) {
+            $bound = new self($this->stack);
+            $bound->imports = ImportContext::forFile($file);
+            $this->bound[$file ?? ''] = $bound;
+        }
 
         return $bound;
     }
@@ -139,8 +149,12 @@ final class TypeStringParser implements DeclaredTypeParser
      * otherwise `@property ListingStatus $status` would document as an object of the enum's `name`/`value`
      * members. A name that doesn't resolve to a loadable enum stays a `ClassT`.
      */
-    private function classOrEnum(string $fqcn): DType
+    private function classOrEnum(?string $fqcn): DType
     {
+        if ($fqcn === null) {
+            return self::unnamedObject();
+        }
+
         return enum_exists($fqcn) ? new EnumT($fqcn, EnumReflection::names($fqcn)) : new ClassT($fqcn);
     }
 
@@ -171,7 +185,9 @@ final class TypeStringParser implements DeclaredTypeParser
             };
         }
 
-        return new ClassT($this->resolveClass($name, $imports), array_values($args));
+        $fqcn = $this->resolveClass($name, $imports);
+
+        return $fqcn === null ? self::unnamedObject() : new ClassT($fqcn, array_values($args));
     }
 
     /** `array-key`, spelled out: the key `V[]` and the one-argument `array<V>` leave implicit. */
@@ -180,10 +196,43 @@ final class TypeStringParser implements DeclaredTypeParser
         return UnionT::of([ScalarT::int(), ScalarT::string()]);
     }
 
-    /** Resolve a class name against the file's imports + namespace (when given), else strip a leading slash. */
-    private function resolveClass(string $name, ?ImportContext $imports): string
+    /**
+     * The class a name means: through the file's imports and namespace, or as written. An author's name has to be a
+     * class's own, case included, and is null where it is neither. PHP finds a class under any case once it is loaded,
+     * and a case-insensitive disk finds its file, so a looser reading would publish by build order and machine. As
+     * written comes second, for `Foo::class`: a full name with no leading slash, which reads like a short one.
+     */
+    private function resolveClass(string $name, ?ImportContext $imports): ?string
     {
-        return $imports !== null ? $imports->resolve($name) : ltrim($name, '\\');
+        $written = ltrim($name, '\\');
+        if (! $this->declared) {
+            return $imports?->resolve($name) ?? $written;
+        }
+
+        $resolved = $imports?->resolve($name, exactCase: true) ?? $written;
+
+        return self::isClass($resolved) ? $resolved : (self::isClass($written) ? $written : null);
+    }
+
+    /**
+     * Whether a class, interface, trait or enum goes by this name, case included. A `class_alias` counts when it is
+     * namespaced: a short one is as likely a facade, and Laravel's `Date` would take the `date` cast.
+     */
+    private static function isClass(string $name): bool
+    {
+        if (! class_exists($name) && ! interface_exists($name) && ! trait_exists($name)) {
+            return false;
+        }
+
+        $real = (new ReflectionClass($name))->getName();
+
+        return $real === $name || (str_contains($name, '\\') && strcasecmp($real, $name) !== 0);
+    }
+
+    /** What an author's name that is no class says: an object, and nothing a reader downstream could look up again. */
+    private static function unnamedObject(): DType
+    {
+        return new ArrayShapeT([], isObject: true);
     }
 
     private function mapArrayShape(ArrayShapeNode $node, ?ImportContext $imports): DType

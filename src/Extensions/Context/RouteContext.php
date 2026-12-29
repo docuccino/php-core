@@ -183,12 +183,6 @@ final class RouteContext implements OperationContext
         return $this->operationId;
     }
 
-    /** Absolute, so never published: {@see actionSource()} is what a document may carry. */
-    public function actionFile(): ?string
-    {
-        return $this->actionRef->file === '' ? null : $this->actionRef->file;
-    }
-
     /** Where to analyse the success body, or null to analyse the dispatched action itself. */
     public function responseAnalysisRedirect(): ?ResponseAnalysisRedirect
     {

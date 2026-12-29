@@ -8,6 +8,7 @@ use Docuccino\Attributes\BodyParameter;
 use Docuccino\Core\Diagnostics\Diagnostic;
 use Docuccino\Core\Diagnostics\Severity;
 use Docuccino\Core\Draft\SchemaKeywords;
+use Docuccino\Core\Extensions\Context\AttributeSet;
 use Docuccino\Core\Extensions\Contracts\TypeSchemaConverter;
 use Docuccino\Core\Extensions\Schema\ComponentRegistry;
 use Docuccino\Core\Provenance\Source;
@@ -64,13 +65,15 @@ final class DeclaredBodyFields
      * `$site` is the class a TYPE-level declaration was written on, named in the refusals so the author
      * is sent to the file holding the declaration; null is the operation's own bag, where the source and
      * the route signature already say where to go. `$components` is what a declared union is read
-     * through to adopt a tagged object; without it, none is adopted.
+     * through to adopt a tagged object; without it, none is adopted. `$written` is the set the
+     * declarations came from, which knows the file each one's short names resolve in; without it a class
+     * name is read as written.
      *
      * @param  array<string, mixed>  $schema
      * @param  list<BodyParameter>  $declarations
      * @return BodyFieldsResult
      */
-    public function apply(array $schema, array $declarations, TypeSchemaConverter $converter, ?string $site = null, ?Source $source = null, ?string $routeSignature = null, ?ComponentRegistry $components = null): array
+    public function apply(array $schema, array $declarations, TypeSchemaConverter $converter, ?string $site = null, ?Source $source = null, ?string $routeSignature = null, ?ComponentRegistry $components = null, ?AttributeSet $written = null): array
     {
         $required = false;
         $diagnostics = [];
@@ -79,7 +82,7 @@ final class DeclaredBodyFields
             // A field the server insists on is a body the server insists on, however deep the field
             // sits — and only the top level of `required` is on the root schema to say so. A written
             // `required: false` says nothing about the body: the request still carries one.
-            $documented = $this->write($schema, $declaration, $converter, $components, $site, $source, $routeSignature, $diagnostics);
+            $documented = $this->write($schema, $declaration, $converter, $components, $site, $source, $routeSignature, $written?->fileOf($declaration), $diagnostics);
             $required = $required || ($documented && $declaration->required === true);
         }
 
@@ -114,7 +117,7 @@ final class DeclaredBodyFields
      * @param  array<string, mixed>  $schema
      * @param  list<Diagnostic>  $diagnostics
      */
-    private function write(array &$schema, BodyParameter $declaration, TypeSchemaConverter $converter, ?ComponentRegistry $components, ?string $site, ?Source $source, ?string $routeSignature, array &$diagnostics): bool
+    private function write(array &$schema, BodyParameter $declaration, TypeSchemaConverter $converter, ?ComponentRegistry $components, ?string $site, ?Source $source, ?string $routeSignature, ?string $file, array &$diagnostics): bool
     {
         if (! FieldPath::isWellFormed($declaration->name)) {
             $diagnostics[] = new Diagnostic(
@@ -134,7 +137,7 @@ final class DeclaredBodyFields
         }
 
         $note = ['mismatch' => null, 'wider' => [], 'unlisted' => []];
-        $property = $this->property($declaration, $converter);
+        $property = $this->property($declaration, $converter, $file);
         // Read after the declared type is converted, which is what registers the components it names.
         $schemas = $components?->schemas() ?? [];
         $refusal = $this->place($schema, FieldPath::segments($declaration->name), $property, $declaration, $schemas, $note, []);
@@ -234,15 +237,16 @@ final class DeclaredBodyFields
 
     /**
      * Whether a declaration's type names a union of components — the one shape a tagged object can be
-     * adopted by ({@see AdoptedUnion::namesUnion()}) — read through the conversion that will write it.
+     * adopted by ({@see AdoptedUnion::namesUnion()}) — read through the conversion that will write it,
+     * `$file` being the one the declaration is written in.
      */
-    public function namesUnion(BodyParameter $declaration, TypeSchemaConverter $converter, ComponentRegistry $components): bool
+    public function namesUnion(BodyParameter $declaration, TypeSchemaConverter $converter, ComponentRegistry $components, ?string $file = null): bool
     {
         if ($declaration->type === null) {
             return false;
         }
 
-        $property = $this->property($declaration, $converter);
+        $property = $this->property($declaration, $converter, $file);
 
         // Read after the declared type is converted, which is what registers the components it names.
         return AdoptedUnion::namesUnion($property, $components->schemas());
@@ -254,10 +258,10 @@ final class DeclaredBodyFields
      *
      * @return array<string, mixed>
      */
-    private function property(BodyParameter $declaration, TypeSchemaConverter $converter): array
+    private function property(BodyParameter $declaration, TypeSchemaConverter $converter, ?string $file): array
     {
         $property = $declaration->type !== null
-            ? $converter->toSchema($this->types->parseDeclared($declaration->type))->schema
+            ? $converter->toSchema($this->types->forFile($file)->parseDeclared($declaration->type))->schema
             : [];
 
         // After the type keywords, so an explicit format wins over one the type string implied.

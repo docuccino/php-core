@@ -34,7 +34,8 @@ final class DeclaredReturnType
         }
 
         $file = $method->getFileName();
+        $imports = ImportContext::forFile($file === false ? null : $file)->within($method->getDeclaringClass());
 
-        return (self::$parser ??= new TypeStringParser)->parse($type, ImportContext::forFile($file === false ? null : $file));
+        return (self::$parser ??= new TypeStringParser)->parse($type, $imports);
     }
 }

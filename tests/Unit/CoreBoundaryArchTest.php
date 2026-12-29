@@ -657,7 +657,6 @@ it('freezes the context a writing step is handed at the facts it means to promis
     sort($offered);
 
     expect($offered)->toBe([
-        'actionFile',
         'actionSource',
         'attributes',
         'components',
