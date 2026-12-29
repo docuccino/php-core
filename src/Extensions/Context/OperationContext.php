@@ -16,7 +16,7 @@ use Docuccino\Core\Provenance\Source;
  * the action reference, the route-binding lookups and mapping a throw — which stay on {@see RouteContext}. The converters
  * still carry {@see SchemaContext::engine()}, for the mappers they are handed to; a step doesn't call it.
  *
- * @internal an extension is handed a {@see RouteContext} and type-hints that.
+ * An extension is always handed a {@see RouteContext}, and may type-hint this instead to say it needs no more.
  */
 interface OperationContext
 {

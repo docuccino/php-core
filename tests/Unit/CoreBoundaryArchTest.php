@@ -212,7 +212,7 @@ function coreInternalLeaks(array $classes): array
 }
 
 /**
- * The frozen public surface: the extension-author contracts plus the two context objects an extension is
+ * The frozen public surface: the extension-author contracts plus the contexts an extension is
  * passed, the DType hierarchy those contracts take and hand back, the DRAFTS an extension writes
  * through, and the contract-testing surface an adapter's assertions are built on.
  *
@@ -220,7 +220,7 @@ function coreInternalLeaks(array $classes): array
  */
 function corePublicSurface(): array
 {
-    $surface = ['Docuccino\Core\Extensions\Context\RouteContext', 'Docuccino\Core\Extensions\Context\DocumentContext'];
+    $surface = [RouteContext::class, OperationContext::class, 'Docuccino\Core\Extensions\Context\DocumentContext'];
     foreach ((array) glob(__DIR__.'/../../src/Extensions/Contracts/*.php') as $file) {
         $surface[] = 'Docuccino\Core\Extensions\Contracts\\'.basename((string) $file, '.php');
     }
@@ -646,10 +646,10 @@ it('freezes the drafts an extension writes through at the methods they mean to p
 
 /**
  * A step that only writes an operation down is handed facts, so a member that would let it go and find one — the
- * engine, the analysis, a trace, the action reference — is refused by not being on this list. It is not a promise to
- * extension authors either: they are handed a RouteContext, and what that adds to answer the interface is marked.
+ * engine, the analysis, a trace, the action reference — is refused by not being on this list. Extension authors may
+ * type-hint it too, so each name here is also a v1 promise, on RouteContext as much as on the interface.
  */
-it('keeps every way to find a fact, and every promise, off the context a writing step is handed', function (): void {
+it('freezes the context a writing step is handed at the facts it means to promise', function (): void {
     $offered = array_map(
         static fn (ReflectionMethod $method): string => $method->getName(),
         (new ReflectionClass(OperationContext::class))->getMethods(),
@@ -672,11 +672,13 @@ it('keeps every way to find a fact, and every promise, off the context a writing
         'route',
         'validation',
     ])
-        ->and(coreMarkedInternal((new ReflectionClass(OperationContext::class))->getDocComment()))->toBeTrue()
+        ->and(coreMarkedInternal((new ReflectionClass(OperationContext::class))->getDocComment()))->toBeFalse()
         ->and(is_subclass_of(RouteContext::class, OperationContext::class))->toBeTrue();
 
-    foreach (['actionFile', 'attributes', 'components', 'document', 'operationId', 'pathParameters', 'route'] as $added) {
-        expect(coreMarkedInternal((new ReflectionMethod(RouteContext::class, $added))->getDocComment()))->toBeTrue($added);
+    // A promise the class handed over marked `@internal` would be no promise at all.
+    foreach ($offered as $method) {
+        expect(coreMarkedInternal((new ReflectionMethod(RouteContext::class, $method))->getDocComment()))->toBeFalse($method)
+            ->and(coreMarkedInternal((new ReflectionMethod(OperationContext::class, $method))->getDocComment()))->toBeFalse($method);
     }
 });
 

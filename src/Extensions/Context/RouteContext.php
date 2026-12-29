@@ -152,47 +152,38 @@ final class RouteContext implements OperationContext
         $this->notes = new RouteNotes;
     }
 
-    /** @internal {@see OperationContext}; an extension reads {@see $route}. */
     public function route(): RouteDescriptor
     {
         return $this->route;
     }
 
-    /** @internal {@see OperationContext}; an extension reads {@see $attributes}. */
     public function attributes(): AttributeSet
     {
         return $this->attributes;
     }
 
-    /** @internal {@see OperationContext}; an extension reads {@see $document}. */
     public function document(): DocumentConfig
     {
         return $this->document;
     }
 
-    /** @internal {@see OperationContext}; an extension reads {@see $components}. */
     public function components(): ComponentRegistry
     {
         return $this->components;
     }
 
-    /**
-     * @return list<string>
-     *
-     * @internal {@see OperationContext}; an extension reads {@see $pathParameters}.
-     */
+    /** @return list<string> */
     public function pathParameters(): array
     {
         return $this->pathParameters;
     }
 
-    /** @internal {@see OperationContext}; an extension reads {@see $operationId}. */
     public function operationId(): ?string
     {
         return $this->operationId;
     }
 
-    /** @internal {@see OperationContext}; an extension reads {@see $actionRef}. */
+    /** Absolute, so never published: {@see actionSource()} is what a document may carry. */
     public function actionFile(): ?string
     {
         return $this->actionRef->file === '' ? null : $this->actionRef->file;
