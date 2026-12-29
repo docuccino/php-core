@@ -967,7 +967,7 @@ final class SharedErrorResponses implements DocumentTransformer
         // illustration, and a key an author's own example name cannot collide with.
         foreach ($values as $content => $value) {
             $claim = Json::stable([null, $content]);
-            $claims[$claim] = ['base' => self::EXAMPLE, 'identity' => null, 'content' => (string) $content];
+            $claims[$claim] = ['base' => self::EXAMPLE, 'identity' => null, 'namespace' => [], 'content' => (string) $content];
             $bodies[$claim] = ['value' => $value];
         }
 
@@ -975,7 +975,7 @@ final class SharedErrorResponses implements DocumentTransformer
             ksort($examples);
             foreach ($examples as $content => $example) {
                 $claim = Json::stable([(string) $name, $content]);
-                $claims[$claim] = ['base' => (string) $name, 'identity' => null, 'content' => (string) $content];
+                $claims[$claim] = ['base' => (string) $name, 'identity' => null, 'namespace' => [], 'content' => (string) $content];
                 $bodies[$claim] = $example;
             }
         }
@@ -1239,7 +1239,7 @@ final class SharedErrorResponses implements DocumentTransformer
         $claims = [];
         $published = [];
         foreach ($bodies as $key => $body) {
-            $claims[$key] = ['base' => $body['base'], 'identity' => null, 'content' => $key];
+            $claims[$key] = ['base' => $body['base'], 'identity' => null, 'namespace' => [], 'content' => $key];
             $published[$key] = $publish($body);
         }
 

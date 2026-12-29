@@ -48,7 +48,7 @@ $withFact = static fn (array $members): string => $bundle(static function (array
     $bundle['operations'][0]['facts'][0] = $fact;
 });
 
-$only = static fn (FactsBundle $read): ?ParameterFact => $read->parameters('GET', '/links/{link}')[0] ?? null;
+$only = static fn (FactsBundle $read): ?ParameterFact => $read->facts('GET', '/links/{link}')[0] ?? null;
 
 /** Every member as a plain value, so a comparison can tell an empty one from an absent one. */
 $members = static fn (?ParameterFact $fact): ?array => $fact === null ? null : [
@@ -69,6 +69,15 @@ it('reads back every member of a fact', function (ParameterFact $fact) use ($bun
     'a description' => [new ParameterFact('query', 'token', 'string', true, Contribution::integration('links'), "Two\nlines – ünïcode.")],
     'an empty description, which is not an absent one' => [new ParameterFact('query', 'token', 'string', true, Contribution::integration('links'), '')],
     'notes, in order' => [new ParameterFact('query', 'token', 'string', true, Contribution::integration('links'), notes: ['b', 'a'])],
+    'a default' => [new ParameterFact('query', 'page', 'int', false, Contribution::integration('links'), default: 30)],
+    'a default of 0, which is not an absent one' => [new ParameterFact('query', 'page', 'int', false, Contribution::integration('links'), default: 0)],
+    'a default below 0' => [new ParameterFact('query', 'page', 'int', false, Contribution::integration('links'), default: -1)],
+    'a lower bound' => [new ParameterFact('query', 'page', 'int', false, Contribution::integration('links'), minimum: 1)],
+    'a lower bound of 0, which is not an absent one' => [new ParameterFact('query', 'page', 'int', false, Contribution::integration('links'), minimum: 0)],
+    'an upper bound' => [new ParameterFact('query', 'page', 'int', false, Contribution::integration('links'), maximum: 100)],
+    'an upper bound of 0, which is not an absent one' => [new ParameterFact('query', 'page', 'int', false, Contribution::integration('links'), maximum: 0)],
+    'bounds that nothing satisfies, carried as stated' => [new ParameterFact('query', 'page', 'int', false, Contribution::integration('links'), default: 0, minimum: 1, maximum: 0)],
+    'notes and bounds together' => [new ParameterFact('query', 'page', 'int', false, Contribution::integration('links'), notes: ['a'], default: 2, minimum: 1, maximum: 3)],
     'a whole source' => [new ParameterFact('query', 'token', 'string', true, Contribution::integration('links', new Source('app/Links.php', 12, 'App\Links::show')))],
     'a source with no line' => [new ParameterFact('query', 'token', 'string', true, Contribution::integration('links', new Source('app/Links.php')))],
     'a source on line 0' => [new ParameterFact('query', 'token', 'string', true, Contribution::integration('links', new Source('app/Links.php', 0)))],
@@ -78,15 +87,67 @@ it('reads back every member of a fact', function (ParameterFact $fact) use ($bun
     'the inference layer' => [new ParameterFact('query', 'token', 'string', true, Contribution::inference())],
     'the docblock layer' => [new ParameterFact('query', 'token', 'string', true, Contribution::docblock())],
     'the attribute layer' => [new ParameterFact('query', 'token', 'string', true, Contribution::attribute())],
+    'a confidence' => [new ParameterFact('query', 'token', 'string', true, Contribution::integration('links', confidence: 0.35))],
+    'no confidence at all, which is not an absent one' => [new ParameterFact('query', 'token', 'string', true, Contribution::integration('links', confidence: 0.0))],
+    'a whole confidence, which JSON writes as 1' => [new ParameterFact('query', 'token', 'string', true, Contribution::integration('links', confidence: 1.0))],
+    'a specificity' => [new ParameterFact('query', 'token', 'string', true, Contribution::attribute(specificity: 1))],
+    'a specificity below the usual' => [new ParameterFact('query', 'token', 'string', true, Contribution::attribute(specificity: -1))],
     'a layer its producer does not usually speak at' => [new ParameterFact('query', 'token', 'string', true, new Contribution(Layer::Fallback, 'inference'))],
 ]);
 
-it('refuses to write what would be lost on the way', function (Contribution $by): void {
-    expect(fn (): array => (new ParameterFact('query', 'token', 'string', true, $by))->toArray())->toThrow(LogicException::class);
+it('refuses a number about a parameter that is not one', function (array $number): void {
+    expect(fn (): ParameterFact => new ParameterFact('query', 'token', 'string', true, Contribution::integration('links'), ...$number))->toThrow(LogicException::class);
 })->with([
-    'a confidence' => [Contribution::integration('links', confidence: 0.5)],
-    'a specificity' => [Contribution::integration('links', specificity: 1)],
+    'a default' => [['default' => 0]],
+    'a lower bound' => [['minimum' => 0]],
+    'an upper bound' => [['maximum' => 0]],
 ]);
+
+/** JSON has several things that are nearly a number, and none may be published as one or taken for silence. */
+it('reads no number that is not a whole one, and says so', function (array $sent, string $problem) use ($withFact, $only, $members): void {
+    $read = FactsBundle::read($withFact(['type' => ['kind' => 'scalar', 'scalar' => 'int'], ...$sent]));
+
+    expect($members($only($read)))->toBe($members(new ParameterFact('query', 'token', 'int', true, Contribution::integration('links'))))
+        ->and($read->problems())->toBe(['operations[0].facts[0]'.$problem]);
+})->with(static function (): iterable {
+    $values = ['null' => null, 'false' => false, 'text' => '1', 'a fraction' => 1.5, 'a list' => [1], 'one too large to hold' => 1e30];
+    foreach ($values as $name => $value) {
+        foreach (['minimum', 'maximum'] as $is) {
+            yield "{$name} for a {$is}" => [['constraints' => [['is' => $is, 'value' => $value]]], '.constraints[0] is not a constraint this reads.'];
+        }
+        if ($value !== null) {
+            yield "{$name} for a default" => [['default' => $value], '.default is not one this reads, which is a whole number for an int.'];
+        }
+    }
+    yield 'a bound with no value' => [['constraints' => [['is' => 'minimum']]], '.constraints[0] is not a constraint this reads.'];
+    yield 'another kind of bound' => [['constraints' => [['is' => 'exclusiveMinimum', 'value' => 1]]], '.constraints[0] is not a constraint this reads.'];
+});
+
+/** `$withFact` takes a null member out, and this one has to arrive. */
+it('does not take a default of null for no default', function () use ($bundle, $only): void {
+    $read = FactsBundle::read($bundle(static function (array &$bundle): void {
+        $bundle['operations'][0]['facts'][0]['type']['scalar'] = 'int';
+        $bundle['operations'][0]['facts'][0]['default'] = null;
+    }));
+
+    expect($only($read)?->default)->toBeNull()
+        ->and($read->problems())->toBe(['operations[0].facts[0].default is not one this reads, which is a whole number for an int.']);
+});
+
+it('keeps the first of two bounds of one kind, and names what a bound adds', function () use ($withFact, $only): void {
+    $read = FactsBundle::read($withFact(['type' => ['kind' => 'scalar', 'scalar' => 'int'], 'constraints' => [
+        ['is' => 'minimum', 'value' => 0, 'exclusive' => true],
+        ['is' => 'minimum', 'value' => 5],
+        ['is' => 'maximum', 'value' => 9],
+    ]]));
+
+    expect($only($read)?->minimum)->toBe(0)
+        ->and($only($read)?->maximum)->toBe(9)
+        ->and($read->problems())->toBe([
+            'operations[0].facts[0].constraints[0] has a `exclusive`, which is not read.',
+            'operations[0].facts[0].constraints[1] states a second `minimum`, so the first stands.',
+        ]);
+});
 
 it('tells operations apart by method, path and host', function () use ($bundle): void {
     $read = FactsBundle::read($bundle(static function (array &$bundle): void {
@@ -103,7 +164,7 @@ it('tells operations apart by method, path and host', function () use ($bundle):
             $named('tenant', ['host' => '{tenant}.example.com']),
         ];
     }));
-    $names = static fn (string $method, string $path, ?string $host = null): array => array_column($read->parameters($method, $path, $host), 'name');
+    $names = static fn (string $method, string $path, ?string $host = null): array => array_column($read->facts($method, $path, $host), 'name');
 
     expect($names('GET', '/links/{link}'))->toBe(['get'])
         ->and($names('POST', '/links/{link}'))->toBe(['post'])
@@ -117,7 +178,7 @@ it('tells operations apart by method, path and host', function () use ($bundle):
 it('refuses a bundle it cannot read at all', function (string $json, string $problem): void {
     $read = FactsBundle::read($json);
 
-    expect($read->parameters('GET', '/links/{link}'))->toBe([])
+    expect($read->facts('GET', '/links/{link}'))->toBe([])
         ->and($read->problems())->toBe([$problem]);
 })->with([
     'nothing' => ['', 'bundle is not JSON, or is nested too deeply to read.'],
@@ -177,6 +238,8 @@ it('leaves out a fact it cannot trust, and says which', function (array $members
     'no layer' => [['layer' => null], '.layer is not one an adapter may claim.'],
     'the overlay layer' => [['layer' => 'overlay'], '.layer is not one an adapter may claim.'],
     'the config layer' => [['layer' => 'config'], '.layer is not one an adapter may claim.'],
+    'a specificity that is not a whole number' => [['specificity' => 1.5], '.specificity is not a whole number.'],
+    'a specificity in words' => [['specificity' => '1'], '.specificity is not a whole number.'],
     'a layer by its rank' => [['layer' => 20], '.layer is not one an adapter may claim.'],
 ]);
 
@@ -192,9 +255,15 @@ it('publishes a fact without the part of it that cannot be trusted', function (a
     'constraints that are not a list' => [['constraints' => 'a'], '.constraints is not a list.'],
     'a constraint that is not an object' => [['constraints' => ['a']], '.constraints[0] is not an object.'],
     'a constraint it does not know' => [['constraints' => [['is' => 'maxLength', 'value' => 1]]], '.constraints[0] is not a constraint this reads.'],
+    'a default for text' => [['default' => 'a'], '.default is not one this reads, which is a whole number for an int.'],
+    'a number as the default for text' => [['default' => 1], '.default is not one this reads, which is a whole number for an int.'],
+    'a bound on text' => [['constraints' => [['is' => 'minimum', 'value' => 1]]], '.constraints[0] is not a constraint this reads.'],
     'a note that is not text' => [['constraints' => [['is' => 'note', 'note' => 1]]], '.constraints[0] is not a constraint this reads.'],
     'an empty note' => [['constraints' => [['is' => 'note', 'note' => '']]], '.constraints[0] is not a constraint this reads.'],
     'a blank note' => [['constraints' => [['is' => 'note', 'note' => " \n"]]], '.constraints[0] is not a constraint this reads.'],
+    'a confidence above 1' => [['confidence' => 1.01], '.confidence is not a number from 0 to 1.'],
+    'a confidence below 0' => [['confidence' => -1], '.confidence is not a number from 0 to 1.'],
+    'a confidence in words' => [['confidence' => 'high'], '.confidence is not a number from 0 to 1.'],
     'a source that is a path' => [['source' => 'app/Links.php'], '.source is not an object.'],
     'a source with no file' => [['source' => ['line' => 1]], '.source.file is not text without control characters.'],
     'an absolute path' => [['source' => ['file' => '/etc/passwd']], '.source.file is not a path inside the project.'],
@@ -217,7 +286,7 @@ it('reads the facts beside one it cannot', function () use ($bundle): void {
         array_unshift($bundle['operations'], ['method' => 'GET'], null);
     }));
 
-    expect(array_column($read->parameters('GET', '/links/{link}'), 'name'))->toBe(['token'])
+    expect(array_column($read->facts('GET', '/links/{link}'), 'name'))->toBe(['token'])
         ->and($read->problems())->toBe([
             'operations[0].path is not text without control characters.',
             'operations[1] is not an object.',
@@ -234,7 +303,7 @@ it('reads the methods the schema lists, and names any other', function () use ($
     }));
 
     foreach ($listed as $method) {
-        expect($read($method)->parameters($method, '/links/{link}'))->toHaveCount(1, $method);
+        expect($read($method)->facts($method, '/links/{link}'))->toHaveCount(1, $method);
     }
     foreach (['get', 'CONNECT', "GET\n", null] as $method) {
         expect($read($method)->problems())->toBe(['operations[0].method is not one this reads, which is '.implode(' or ', $listed).'.']);
@@ -247,11 +316,11 @@ it('names a path no route could have', function () use ($bundle): void {
         $bundle['operations'][0]['path'] = 'links/{link}';
     }));
 
-    expect($read->parameters('GET', 'links/{link}'))->toBe([])
+    expect($read->facts('GET', 'links/{link}'))->toBe([])
         ->and($read->problems())->toBe(['operations[0].path does not start with a slash.']);
 });
 
-it('keeps the first of two facts one producer states about one parameter', function () use ($bundle): void {
+it('keeps every fact about one parameter, in the order stated', function () use ($bundle): void {
     $read = FactsBundle::read($bundle(static function (array &$bundle): void {
         $fact = $bundle['operations'][0]['facts'][0];
         $bundle['operations'][0]['facts'] = [
@@ -263,10 +332,9 @@ it('keeps the first of two facts one producer states about one parameter', funct
         $bundle['operations'][] = $bundle['operations'][0];
         $bundle['operations'][1]['facts'] = [$fact];
     }));
-    $again = 'states a parameter its producer has already stated, so the first stands.';
 
-    expect(array_column($read->parameters('GET', '/links/{link}'), 'description'))->toBe(['First.', 'Another producer.', 'Another name.'])
-        ->and($read->problems())->toBe(["operations[0].facts[1] {$again}", "operations[1].facts[0] {$again}"]);
+    expect(array_column($read->facts('GET', '/links/{link}'), 'description'))->toBe(['First.', 'Second.', 'Another producer.', 'Another name.', null])
+        ->and($read->problems())->toBe([]);
 });
 
 it('does not take an operation whose host it cannot read for one on every host', function () use ($bundle, $only): void {

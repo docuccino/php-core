@@ -105,6 +105,22 @@ it('publishes contested names off the FQCNs, on either registration path', funct
     expect($registry->schemaRenames())->toBe(['Node' => 'ANode', 'Node_2' => 'BNode']);
 })->with(['register', 'reserve']);
 
+it('tells PHP classes of one short name apart by their namespaces', function (array $identities, array $published): void {
+    $registry = new ComponentRegistry;
+    $slots = array_map(static fn (string $identity): string => $registry->registerSchema('Node', ['type' => 'object'], $identity), $identities);
+
+    expect(array_map(static fn (string $slot): string => $registry->schemaRenames()[$slot] ?? $slot, $slots))->toBe($published);
+})->with([
+    'partly shared' => [['App\\Read\\Shared\\Node', 'App\\Write\\Shared\\Node'], ['ReadSharedNode', 'WriteSharedNode']],
+    'an equal tail under two roots' => [['App\\Sales\\Shared\\Node', 'Vendor\\Sales\\Shared\\Node', 'App\\Pkg\\Node'], ['AppSalesSharedNode', 'VendorSalesSharedNode', 'PkgNode']],
+    'a global class, and a leading separator' => [['Node', '\\App\\B\\Node'], ['Node_5ezxeuz7', 'BNode']],
+    'anonymous classes' => [["App\\Web\\Foo@anonymous\0/srv/File.php:3$0", "App\\Api\\Foo@anonymous\0/srv/File.php:3$0"], ['WebNode', 'ApiNode']],
+    'generic arguments' => [['App\\Shop\\Result<App\\Data\\Order>', 'App\\Crm\\Result<App\\Data\\Order>'], ['ShopResultAppDataNode', 'CrmResultAppDataNode']],
+    'pins' => [['node-v1', 'acme.v1\\Node'], ['Node_3tayi6tx', 'acme.v1Node']],
+    'request shapes' => [['App\\A\\Node#request', 'App\\B\\Node#request'], ['ANodeRequest', 'BNodeRequest']],
+    'parts of a shape' => [['App\\A\\Node#request/kind=x\\y', 'App\\B\\Node#request/kind=x\\y'], ['ANode', 'BNode']],
+]);
+
 it('names both classes and both published names in the collision warning', function (): void {
     // "Two schemas collided" is unactionable in an app with hundreds of DTOs — the short name in the
     // message is precisely the one that identifies neither claimant.

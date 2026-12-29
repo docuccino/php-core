@@ -6,6 +6,8 @@ namespace Docuccino\Core\Draft;
 
 use Docuccino\Core\Document\NodeExtension;
 use Docuccino\Core\Document\Operation;
+use Docuccino\Core\Facts\Fact;
+use Docuccino\Core\Facts\ParameterFact;
 use Docuccino\Core\Patch\Contribution;
 use Docuccino\Core\Patch\PatchGuard;
 use Docuccino\Core\Patch\PatchResult;
@@ -76,6 +78,9 @@ final class OperationDraft
 
     private readonly DescriptionNotes $descriptionNotes;
 
+    /** @var list<Fact> */
+    private array $facts = [];
+
     private ?string $id = null;
 
     private bool $validatesInput = false;
@@ -141,7 +146,14 @@ final class OperationDraft
 
     public function removeParameter(string $in, string $name): void
     {
-        unset($this->parameters[ParameterDraft::keyFor($in, $name)]);
+        $key = ParameterDraft::keyFor($in, $name);
+        unset($this->parameters[$key]);
+
+        // What was stated about it goes too, or a replay of the facts would bring it back.
+        $this->facts = array_values(array_filter(
+            $this->facts,
+            static fn (Fact $fact): bool => ! $fact instanceof ParameterFact || ParameterDraft::keyFor($fact->in, $fact->name) !== $key,
+        ));
     }
 
     public function response(string $status): ResponseDraft
@@ -436,6 +448,31 @@ final class OperationDraft
         $body['description'] = $this->requestDescription;
 
         return $body;
+    }
+
+    /**
+     * Record a fact, then write it here. An extension that states a fact never applies it itself, so what
+     * was recorded and what was written cannot differ.
+     *
+     * @internal The shape of a fact is still a draft.
+     */
+    public function state(Fact $fact): void
+    {
+        $this->facts[] = $fact;
+        $fact->applyTo($this);
+    }
+
+    /**
+     * The facts stated so far, in the order they were stated: at equal rank the first one wins, so a replay
+     * onto an empty draft owes the same order.
+     *
+     * @internal The shape of a fact is still a draft.
+     *
+     * @return list<Fact>
+     */
+    public function facts(): array
+    {
+        return $this->facts;
     }
 
     /**

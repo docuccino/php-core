@@ -8,14 +8,15 @@ use Closure;
 use Docuccino\Core\Contract\Pointer;
 use Docuccino\Core\Document\DocumentMembers;
 use Docuccino\Core\Identity\Base32;
+use stdClass;
 
 /**
- * Decides the name every component is published under, and reads and rewrites the `$ref`s pointing at
- * them. Owns the rule that a published name is a function of the claims contesting it and never of the
- * order they were met — registration slots are first-come, and first-come is route order. The claim
- * ladder and why it has those rungs: design §2 "Component naming".
+ * Decides the name every component is published under, and reads and rewrites the `$ref`s pointing at them:
+ * a function of the claims contesting a name and never of the order they were met (design §2 "Component
+ * naming"). A claim's `namespace` is its type's, outermost first and already split; segments that collide
+ * once sanitised tie and climb the ladder.
  *
- * @phpstan-type Claim array{base: string, identity: string|null, content: string}
+ * @phpstan-type Claim array{base: string, identity: string|null, namespace: list<string>, content: string}
  *
  * @internal
  */
@@ -115,8 +116,8 @@ final class ComponentNames
     }
 
     /**
-     * The names one claim will propose, in order: what it asked for, then each further namespace
-     * segment of its identity, then the hash rung — which is unique per claim, so the ladder always
+     * The names one claim will propose, in order: what it asked for, then each further segment of its
+     * namespace, innermost first, then the hash rung — which is unique per claim, so the ladder always
      * ends somewhere nobody else can be.
      *
      * @param  Claim  $claim
@@ -128,9 +129,8 @@ final class ComponentNames
 
         $rungs = [$stem];
 
-        $segments = self::segments($claim['identity'] ?? '');
-        for ($depth = 1; $depth <= count($segments); $depth++) {
-            $rungs[] = self::sanitize(implode('', array_slice($segments, -$depth)).$stem);
+        for ($depth = 1; $depth <= count($claim['namespace']); $depth++) {
+            $rungs[] = self::sanitize(implode('', array_slice($claim['namespace'], -$depth)).$stem);
         }
 
         $rungs[] = $stem.'_'.self::discriminator($claim['identity'] ?? $claim['content']);
@@ -296,21 +296,6 @@ final class ComponentNames
     private static function discriminator(string $source): string
     {
         return substr(Base32::encode(hash('sha256', $source, binary: true)), 0, self::DISCRIMINATOR);
-    }
-
-    /**
-     * The namespace segments of an identity, outermost first — the class's own short name, and any
-     * facet hanging off it, excluded. An identity with no namespace to walk yields none.
-     *
-     * @return list<string>
-     */
-    private static function segments(string $identity): array
-    {
-        $hash = strpos($identity, '#');
-        $parts = explode('\\', trim($hash === false ? $identity : substr($identity, 0, $hash), '\\'));
-        array_pop($parts);
-
-        return $parts;
     }
 
     /**
@@ -503,26 +488,36 @@ final class ComponentNames
                 continue;
             }
 
-            if (! is_array($value)) {
+            // An object whose names re-key to a list arrives as a stdClass, and holds references like any other.
+            $object = $value instanceof stdClass;
+            if ($object) {
+                $value = (array) $value;
+            } elseif (! is_array($value)) {
                 continue;
             }
 
-            if (! $extension && DocumentMembers::holdsData($member, $value, $inNameMap)) {
+            if (! $extension && DocumentMembers::holdsData($member, $node[$key], $inNameMap)) {
                 if (str_starts_with($member, 'x-')) {
-                    $node[$key] = self::repoint($value, $reference, null, true);
+                    $inner = self::repoint($value, $reference, null, true);
+                    $node[$key] = $object ? (object) $inner : $inner;
                 }
 
                 continue;
             }
 
-            if ($inNameMap === null && $member === 'discriminator' && is_array($value['mapping'] ?? null)) {
-                $value['mapping'] = array_map(
-                    static fn (mixed $target): mixed => is_string($target) ? $reference($target) : $target,
-                    $value['mapping'],
-                );
+            if ($inNameMap === null && $member === 'discriminator') {
+                $mapping = $value['mapping'] ?? null;
+                if (is_array($mapping) || $mapping instanceof stdClass) {
+                    $targets = array_map(
+                        static fn (mixed $target): mixed => is_string($target) ? $reference($target) : $target,
+                        (array) $mapping,
+                    );
+                    $value['mapping'] = is_array($mapping) ? $targets : (object) $targets;
+                }
             }
 
-            $node[$key] = self::repoint($value, $reference, $extension ? null : DocumentMembers::nameMap($member, $inNameMap), $extension);
+            $inner = self::repoint($value, $reference, $extension ? null : DocumentMembers::nameMap($member, $inNameMap), $extension);
+            $node[$key] = $object ? (object) $inner : $inner;
         }
 
         return $node;

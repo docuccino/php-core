@@ -201,8 +201,8 @@ final class ComponentRegistry
 
     /**
      * What one registration claims, which is the whole of what makes two of them different: the name it
-     * asked for, the identity behind it, and the bytes it publishes — the last standing in for the
-     * identity a schema that names none doesn't have.
+     * asked for, the identity behind it and that identity's namespace, and the bytes it publishes — the
+     * last standing in for the identity a schema that names none doesn't have.
      *
      * Stated ONCE because three readers owe each other agreement. {@see mergesInto()} decides whether
      * two registrations are one component, {@see ComponentNames} decides what each is called, and
@@ -214,7 +214,28 @@ final class ComponentRegistry
      */
     private static function claim(string $base, array $schema, ?string $schemaId): array
     {
-        return ['base' => $base, 'identity' => $schemaId, 'content' => Json::stable($schema)];
+        return [
+            'base' => $base,
+            'identity' => $schemaId,
+            'namespace' => self::classNamespace($schemaId),
+            'content' => Json::stable($schema),
+        ];
+    }
+
+    /**
+     * The namespace of an identity, outermost first. An identity here is a PHP class name, or a `#[SchemaId]`
+     * read like one: its own short name, and any facet hanging off it, are not part of its namespace.
+     *
+     * @return list<string>
+     */
+    private static function classNamespace(?string $schemaId): array
+    {
+        $schemaId ??= '';
+        $hash = strpos($schemaId, '#');
+        $parts = explode('\\', trim($hash === false ? $schemaId : substr($schemaId, 0, $hash), '\\'));
+        array_pop($parts);
+
+        return $parts;
     }
 
     /**
@@ -522,6 +543,7 @@ final class ComponentRegistry
             $claims[(string) $name] = [
                 'base' => $bases[$name] ?? (string) $name,
                 'identity' => null,
+                'namespace' => [],
                 'content' => Json::stable($body),
             ];
         }
