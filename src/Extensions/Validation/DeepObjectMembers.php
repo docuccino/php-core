@@ -56,7 +56,10 @@ final class DeepObjectMembers
 
         [$parent, $member, $key] = $resolved;
 
-        $this->stated[$key] ??= [$parent, []];
+        // An object declared again has new schemas below it, and what was said of the old ones went with them.
+        if (($this->stated[$key][0] ?? null) !== $parent) {
+            $this->stated[$key] = [$parent, []];
+        }
         $this->stated[$key][1][$member] = $required;
     }
 

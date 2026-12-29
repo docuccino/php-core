@@ -192,3 +192,25 @@ it('stops requiring the container once the member behind it is gone', function (
     expect($frozen['schema'])->not->toHaveKey('properties')
         ->and($frozen['required'] ?? null)->toBeNull();
 });
+
+it('requires a member of the object as it was last declared', function (string $before, string $after, string $member): void {
+    $operation = new OperationDraft;
+    $by = Contribution::attribute();
+    $parameter = requiredMembersContainer($operation);
+
+    $members = new DeepObjectMembers($operation);
+    $members->schemaFor($before);
+    $members->stateRequired($before, true);
+    $parameter->schema()->declareShape(['type' => 'object'], $by);
+    $members->schemaFor($after);
+    $members->stateRequired($after, true);
+    $members->flush($by);
+
+    $window = $parameter->freeze()->toArray()['schema']['properties']['window'];
+
+    expect(array_keys($window['properties']))->toBe([$member])
+        ->and($window['required'] ?? null)->toBe([$member]);
+})->with([
+    'a sibling' => ['filter[window][from]', 'filter[window][to]', 'to'],
+    'the same member' => ['filter[window][from]', 'filter[window][from]', 'from'],
+]);
