@@ -19,6 +19,7 @@ use Docuccino\Core\Extensions\Context\RouteContext;
 use Docuccino\Core\Extensions\Context\TagMapperKeying;
 use Docuccino\Core\Extensions\Contracts\OperationExtension;
 use Docuccino\Core\Extensions\Contracts\OperationPhase;
+use Docuccino\Core\Facts\OperationFact;
 use Docuccino\Core\Patch\Contribution;
 use Docuccino\Core\Support\ConfinedPath;
 use Docuccino\Core\Support\Fqcn;
@@ -53,60 +54,52 @@ final class AttributeOverridesExtension implements OperationExtension
     {
         // Either spelling can carry a reason, and the attribute outranks the docblock exactly as it does
         // for the flag. A reason is prose for the consumer, so it joins the description rather than
-        // being written on its own — see applyDeprecationReason() for why it travels with each write.
+        // being stated on its own — see withReason() for why it travels with each description.
         $attributeDeprecation = $context->attributes->first(DeprecatedOperation::class);
         $attributeReason = DeprecationNote::paragraph($attributeDeprecation?->reason);
         $docblockReason = DeprecationNote::paragraph($context->deprecationReason);
 
-        // Docblock layer.
-        $operation->setSummary($context->summary, Contribution::docblock());
-        $operation->setDescription(
-            $attributeReason === null && $docblockReason !== null
+        $this->state($operation, new OperationFact(
+            Contribution::docblock(),
+            summary: $context->summary,
+            description: $attributeReason === null && $docblockReason !== null
                 ? DescriptionAppender::joined($context->description, $docblockReason)
                 : $context->description,
-            Contribution::docblock(),
-        );
-        if ($context->deprecated) {
-            $operation->setDeprecated(true, Contribution::docblock());
-        }
+            deprecated: $context->deprecated ? true : null,
+        ));
 
         // Default operationId from the representation policy, at fallback precedence so
         // #[OperationId] still wins.
-        $operation->setOperationId($this->defaultOperationId($context), Contribution::fallback());
+        $this->state($operation, new OperationFact(Contribution::fallback(), operationId: $this->defaultOperationId($context)));
 
         $attribute = Contribution::attribute($context->actionSource());
-
         $operationId = $context->attributes->first(OperationId::class);
-        if ($operationId !== null) {
-            $operation->setOperationId(RouteOperationId::forRoute($context->route, $context->httpMethod(), $operationId->id), $attribute);
-        }
-
         $tags = $this->tags($context);
-        if ($tags !== []) {
-            $operation->setTags($tags, $attribute);
-        }
 
-        if ($attributeDeprecation !== null) {
-            $operation->setDeprecated(true, $attribute);
-        }
-
-        if ($context->attributes->has(Internal::class)) {
-            $operation->set('x-internal', true, $attribute);
-        }
-
-        $summary = $context->attributes->first(Summary::class);
-        if ($summary !== null) {
-            $operation->setSummary($summary->text, $attribute);
-        }
+        $this->state($operation, new OperationFact(
+            $attribute,
+            operationId: $operationId === null ? null : RouteOperationId::forRoute($context->route, $context->httpMethod(), $operationId->id),
+            tags: $tags === [] ? null : $tags,
+            deprecated: $attributeDeprecation === null ? null : true,
+            internal: $context->attributes->has(Internal::class) ? true : null,
+        ));
 
         [$describedOperation, $describedRequest] = $this->partitionDescriptions($context);
 
         $description = $describedOperation === null ? null : $this->describedText($context, $describedOperation);
 
-        $this->applyDescriptionAndReason($operation, $description, $attributeReason ?? $docblockReason, $attributeReason, $attribute);
+        $this->state($operation, new OperationFact(
+            $attribute,
+            summary: $context->attributes->first(Summary::class)?->text,
+            description: $this->withReason($operation, $description, $attributeReason ?? $docblockReason, $attributeReason),
+            requestDescription: $describedRequest === null ? null : $this->requestDescription($operation, $context, $describedRequest),
+        ));
+    }
 
-        if ($describedRequest !== null) {
-            $this->applyRequestDescription($operation, $context, $describedRequest);
+    private function state(OperationDraft $operation, OperationFact $fact): void
+    {
+        if (! $fact->saysNothing()) {
+            $operation->state($fact);
         }
     }
 
@@ -136,32 +129,30 @@ final class AttributeOverridesExtension implements OperationExtension
     }
 
     /**
-     * The `requestBody.description` write: prose about how to fill THIS operation's body in, which is a
+     * The `requestBody.description`, or null where there is none to publish: prose about how to fill THIS operation's body in, which is a
      * different fact from the schema's own description, which a class-level declaration writes — that
      * one says what the type IS, and every operation sharing the component reads it.
      *
      * A declaration written on the ACTION with no body to describe is reported rather than dropped: it
      * is the same mistake as a `#[Description]` that says nothing certain, and lands in the same channel.
      */
-    private function applyRequestDescription(OperationDraft $operation, RouteContext $context, Description $described): void
+    private function requestDescription(OperationDraft $operation, RouteContext $context, Description $described): ?string
     {
         $text = $this->describedText($context, $described);
         if ($text === null) {
-            return;
+            return null;
         }
 
         // Every requestBody producer runs in OperationPhase::Request, ahead of this extension's
         // Overrides phase, so by now the field is settled whatever DefaultExtensions::all() lists first.
         if (is_array($operation->resolvedField('requestBody'))) {
-            $operation->declareRequestBodyDescription($text);
-
-            return;
+            return $text;
         }
 
         // Reported only where the author is standing: one declaration on a CONTROLLER covers every
         // action under it, so a report per bodyless action fires where there is nothing to do.
         if (! in_array($described, $context->attributes->direct(Description::class), true)) {
-            return;
+            return null;
         }
 
         $this->report(
@@ -171,27 +162,31 @@ final class AttributeOverridesExtension implements OperationExtension
             'A #[Description(request: true)] here describes a request body, and this operation documents none; the description was not documented.',
             'Document the body first — validation rules, a request DTO or #[BodyParameter] — or drop `request:` to describe the operation itself.',
         );
+
+        return null;
     }
 
     /**
-     * The attribute-layer description write, with the deprecation reason folded in.
+     * The attribute layer's description with the deprecation reason folded in, or null where it has none.
      *
      * A patch is shadowed by an earlier one at its own layer, so a reason cannot be appended after
-     * `#[Description]` has written — it travels WITH that write. Where there is no `#[Description]`, an
-     * attribute-borne reason still writes here, over the docblock layer's description; a docblock-borne
-     * one already joined that write and needs nothing more.
+     * `#[Description]` has been stated — it travels WITH it. Where there is no `#[Description]`, an
+     * attribute-borne reason still joins the docblock layer's description here; a docblock-borne one
+     * already joined that and needs nothing more.
      */
-    private function applyDescriptionAndReason(OperationDraft $operation, ?string $description, ?string $reason, ?string $attributeReason, Contribution $attribute): void
+    private function withReason(OperationDraft $operation, ?string $description, ?string $reason, ?string $attributeReason): ?string
     {
         if ($description !== null) {
-            $operation->setDescription($reason === null ? $description : DescriptionAppender::joined($description, $reason), $attribute);
-
-            return;
+            return $reason === null ? $description : DescriptionAppender::joined($description, $reason);
         }
 
-        if ($attributeReason !== null) {
-            DescriptionAppender::append($operation, $attributeReason, $attribute);
+        if ($attributeReason === null) {
+            return null;
         }
+
+        $stated = $operation->resolvedField('description');
+
+        return DescriptionAppender::joined(is_string($stated) ? $stated : null, $attributeReason);
     }
 
     /**

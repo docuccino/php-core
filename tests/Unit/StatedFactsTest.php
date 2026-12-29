@@ -3,8 +3,13 @@
 declare(strict_types=1);
 
 use Docuccino\Core\Draft\OperationDraft;
+use Docuccino\Core\Facts\AuthorizationFact;
 use Docuccino\Core\Facts\Fact;
+use Docuccino\Core\Facts\FactReader;
+use Docuccino\Core\Facts\OperationFact;
 use Docuccino\Core\Facts\ParameterFact;
+use Docuccino\Core\Facts\SecurityFact;
+use Docuccino\Core\Facts\ValueReader;
 use Docuccino\Core\Patch\Contribution;
 use Docuccino\Core\Pipeline\FragmentCache;
 use Docuccino\Core\Pipeline\OperationFragment;
@@ -71,33 +76,46 @@ it('gives back from the cache every fact that went in', function () use ($stated
         new ParameterFact('query', 'token', 'string', true, Contribution::attribute(specificity: 2)),
     ];
     $operation = $stated($facts);
-    ($this->cache)()->put('key', new OperationFragment('/a', 'get', $operation->freeze(), 'GET /a', facts: $operation->facts()), []);
+    ($this->cache)()->put('key', new OperationFragment('/a', 'get', $operation->freeze(), 'GET /a', facts: $operation->factData()), []);
     $read = ($this->cache)()->get('key');
 
-    // toEqual would take the confidence of 1.0 for a 1.
-    expect($read?->facts)->toEqual($facts)
-        ->and($read->facts[0]->by->confidence)->toBe(1.0)
+    // Exactly, so a confidence of 1.0 has not become a 1.
+    expect($read?->facts)->toBe([$facts[0]->toArray(), $facts[1]->toArray()])
         ->and($read->withOperation($read->operation)->facts)->toBe($read->facts)
-        ->and($read->withRenamedComponents(['A' => 'B'], [])->facts)->toBe($read->facts)
-        ->and($stated($read->facts)->freeze()->toArray())->toBe($operation->freeze()->toArray());
+        ->and($read->withRenamedComponents(['A' => 'B'], [])->facts)->toBe($read->facts);
+
+    $reader = new ValueReader;
+    $again = $stated(array_map(static fn (array $fact): Fact => FactReader::read($fact, 'fact', $reader) ?? throw new LogicException, $read->facts));
+    expect($again->freeze()->toArray())->toBe($operation->freeze()->toArray());
 });
 
-it('treats an entry whose facts do not read back as a miss', function (Closure $change) use ($said): void {
-    ($this->cache)()->put('key', new OperationFragment('/a', 'get', (new OperationDraft)->freeze(), 'GET /a', facts: [$said('A.', Contribution::inference())]), []);
-    expect(($this->cache)()->get('key')?->facts)->toHaveCount(1);
+/** The entry is this build's own, so what a bundle would be refused for is no reason to build the route again. */
+it('keeps facts no bundle could carry', function (): void {
+    $facts = [['fact' => 'cookie.jar', 'name' => "a\nb", 'values' => [null, 1, 1.0, '', ['a' => [null]]]], ['fact' => 'parameter', 'description' => 1]];
+    ($this->cache)()->put('key', new OperationFragment('/a', 'get', (new OperationDraft)->freeze(), 'GET /a', facts: $facts), []);
 
-    $file = $this->directory.'/key.json';
-    $entry = json_decode((string) file_get_contents($file));
-    $change($entry->fragment);
-    file_put_contents($file, json_encode($entry));
+    expect(($this->cache)()->get('key')?->facts)->toBe($facts);
+});
 
-    expect(($this->cache)()->get('key'))->toBeNull();
-})->with([
-    'a kind it does not know' => [fn (stdClass $fragment) => $fragment->facts[0]->fact = 'cookie.jar'],
-    'a member it does not know' => [fn (stdClass $fragment) => $fragment->facts[0]->style = 'form'],
-    'a member it cannot read' => [fn (stdClass $fragment) => $fragment->facts[0]->description = 1],
-    'facts that are not a list' => [fn (stdClass $fragment) => $fragment->facts = 'none'],
-]);
+it('renames a scheme in the facts wherever it renames it in the operation', function () use ($stated): void {
+    $by = Contribution::integration('links');
+    $operation = $stated([
+        new SecurityFact([['oauth' => ['read'], 'key' => []], []], $by),
+        new SecurityFact([['oauth' => []]], Contribution::attribute()),
+        new OperationFact($by, summary: 'oauth'),
+    ]);
+    $built = new OperationFragment('/a', 'get', $operation->freeze(), 'GET /a', facts: $operation->factData());
+    ($this->cache)()->put('key', $built, []);
+
+    // What was read back is not quite what was built: `{}` is an object in both, and `{"key": []}` is not.
+    foreach ([$built, ($this->cache)()->get('key')] as $fragment) {
+        $renamed = $fragment?->withRenamedComponents([], [], ['oauth' => 'oauth_2']);
+
+        expect($renamed?->operation->security)->toBe([['oauth_2' => []]])
+            ->and(json_encode(array_column($renamed->facts, 'anyOf')))->toBe('[[{"oauth_2":["read"],"key":[]},{}],[{"oauth_2":[]}]]')
+            ->and($renamed->facts[2])->toBe($fragment->facts[2]);
+    }
+});
 
 /**
  * A fact outlives what it was applied to in two ways: the draft drops that part, or the components it names
@@ -105,7 +123,10 @@ it('treats an entry whose facts do not read back as a miss', function (Closure $
  */
 it('has every kind of fact answer for what takes it away and what renames it', function (): void {
     $kinds = [
+        AuthorizationFact::KIND => ['removers' => [], 'namesComponents' => false],
+        OperationFact::KIND => ['removers' => [], 'namesComponents' => false],
         ParameterFact::KIND => ['removers' => ['removeParameter'], 'namesComponents' => false],
+        SecurityFact::KIND => ['removers' => [], 'namesComponents' => true],
     ];
 
     $found = [];
@@ -116,8 +137,8 @@ it('has every kind of fact answer for what takes it away and what renames it', f
         }
     }
     expect($found)->toBe(array_keys($kinds))
-        // OperationFragment::withRenamedComponents() leaves facts alone, so it has to change with the first that does.
-        ->and(array_filter(array_column($kinds, 'namesComponents')))->toBe([]);
+        // OperationFragment::withRenamedComponents() renames in these alone, so it has to change with the next that does.
+        ->and(array_keys(array_filter($kinds, static fn (array $kind): bool => $kind['namesComponents'])))->toBe([SecurityFact::KIND]);
 
     // Whatever unsets part of a draft takes something away, whatever it is called.
     $finder = new NodeFinder;

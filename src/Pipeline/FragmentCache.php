@@ -139,8 +139,8 @@ final readonly class FragmentCache
 
     /**
      * The cached fragment, if the entry is in the format this build reads and every recorded dependency
-     * file still hashes to its stored value. Null otherwise — a miss, an entry from an older format, a stale
-     * entry and one whose facts do not read back are all indistinguishable to callers, and all simply rebuild.
+     * file still hashes to its stored value. Null otherwise — a miss, an entry from an older format and a
+     * stale entry are all indistinguishable to callers, and all three simply rebuild.
      */
     public function get(string $key): ?OperationFragment
     {

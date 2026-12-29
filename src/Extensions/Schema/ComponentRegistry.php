@@ -53,6 +53,21 @@ final class ComponentRegistry
     private array $reservedIds = [];
 
     /**
+     * The namespaces that arrived with an identity ({@see declareSchema()}), so nothing reads one out of it.
+     *
+     * @var array<string, list<string>> schemaId → segments
+     */
+    private array $declaredNamespaces = [];
+
+    /**
+     * The first suffix {@see declareSchema()} has not yet tried for a name, so filing many under one does not
+     * count up from 2 for each. Forgotten whenever a slot is freed.
+     *
+     * @var array<string, int>
+     */
+    private array $nextSuffixes = [];
+
+    /**
      * Reusable response components for `components.responses` — a whole response one extension
      * registers once and many operations reference.
      *
@@ -196,7 +211,7 @@ final class ComponentRegistry
     {
         $occupant = $this->claimOf($slot);
 
-        return self::claim($occupant['base'], $schema, $schemaId) === $occupant;
+        return $this->claim($occupant['base'], $schema, $schemaId) === $occupant;
     }
 
     /**
@@ -212,18 +227,30 @@ final class ComponentRegistry
      * @param  array<string, mixed>  $schema
      * @return Claim
      */
-    private static function claim(string $base, array $schema, ?string $schemaId): array
+    private function claim(string $base, array $schema, ?string $schemaId): array
     {
         return [
             'base' => $base,
             'identity' => $schemaId,
-            'namespace' => self::classNamespace($schemaId),
+            'namespace' => $this->namespaceOf($schemaId),
             'content' => Json::stable($schema),
         ];
     }
 
     /**
-     * The namespace of an identity, outermost first. An identity here is a PHP class name, or a `#[SchemaId]`
+     * The namespace of an identity, outermost first: the one it was declared with, or else its class's.
+     *
+     * @internal
+     *
+     * @return list<string>
+     */
+    public function namespaceOf(?string $schemaId): array
+    {
+        return $this->declaredNamespaces[$schemaId ?? ''] ?? self::classNamespace($schemaId);
+    }
+
+    /**
+     * The namespace of an identity nobody declared one for. An identity here is a PHP class name, or a `#[SchemaId]`
      * read like one: its own short name, and any facet hanging off it, are not part of its namespace.
      *
      * @return list<string>
@@ -245,7 +272,7 @@ final class ComponentRegistry
      */
     private function claimOf(string $slot): array
     {
-        return self::claim($this->schemaBases[$slot] ?? $slot, $this->schemas[$slot], $this->schemaIds[$slot] ?? null);
+        return $this->claim($this->schemaBases[$slot] ?? $slot, $this->schemas[$slot], $this->schemaIds[$slot] ?? null);
     }
 
     /**
@@ -271,6 +298,34 @@ final class ComponentRegistry
         }
 
         return $ids;
+    }
+
+    /**
+     * File a schema whose namespace arrives beside its identity, in a free slot named after `$slot`. The caller
+     * answers for the identity being new here: nothing is merged, so filing many costs no comparisons.
+     *
+     * @internal
+     *
+     * @param  array<string, mixed>  $schema
+     * @param  list<string>  $namespace
+     */
+    public function declareSchema(string $slot, string $base, array $schema, ?string $schemaId, array $namespace): string
+    {
+        $this->revision++;
+
+        $slot = $wanted = self::sanitize($slot);
+        while (isset($this->schemas[$slot]) || isset($this->reservedIds[$slot])) {
+            $n = $this->nextSuffixes[$wanted] ?? 2;
+            $this->nextSuffixes[$wanted] = $n + 1;
+            $slot = $wanted.'_'.$n;
+        }
+
+        $this->store($slot, self::sanitize($base), $schema, $schemaId);
+        if ($schemaId !== null) {
+            $this->declaredNamespaces[$schemaId] = $namespace;
+        }
+
+        return $slot;
     }
 
     /**
@@ -579,6 +634,7 @@ final class ComponentRegistry
     public function restore(array $snapshot): void
     {
         $this->revision++;
+        $this->nextSuffixes = [];
         $this->schemas = $snapshot['schemas'];
         $this->schemaIds = $snapshot['schemaIds'];
         $this->schemaBases = $snapshot['schemaBases'];
@@ -635,6 +691,7 @@ final class ComponentRegistry
     public function retain(array $reached): void
     {
         $this->revision++;
+        $this->nextSuffixes = [];
 
         $schemas = $reached['schemas'] ?? [];
         foreach (array_keys($this->schemas) as $slot) {

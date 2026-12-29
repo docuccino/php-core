@@ -22,6 +22,15 @@ final class ValueReader
     /** What may end up in an id or a name: something, and no control characters. */
     private const string TEXT = '/\A[^\x00-\x1F\x7F-\x{9F}]+\z/u';
 
+    /** How many characters may end up in an id or a name. */
+    public const int MAX_SPELLING = 512;
+
+    /** Why {@see isSpelling()} says no, for a problem to end with. */
+    public const string NOT_A_SPELLING = 'not text of 1 to '.self::MAX_SPELLING.' characters, none of them a control character';
+
+    /** How much of a problem is kept: it may quote what an adapter sent, at any length. */
+    private const int MAX_PROBLEM = 512;
+
     /** The producers an adapter may speak as. `overlay` and `config` are the core's own. */
     private const string PRODUCER = '/\A(inference|attribute|docblock|fallback|integration:[a-z0-9]([a-z0-9-]*[a-z0-9])?)\z/';
 
@@ -118,7 +127,7 @@ final class ValueReader
             return null;
         }
 
-        $symbol = array_key_exists('symbol', $source) ? $this->text($source, 'symbol', $at) : null;
+        $symbol = $this->optionalText($source, 'symbol', $at);
         if (array_key_exists('symbol', $source) && $symbol === null) {
             return null;
         }
@@ -170,14 +179,116 @@ final class ValueReader
     /** @param  array<array-key, mixed>  $object */
     public function text(array $object, string $member, string $at): ?string
     {
-        $value = $object[$member] ?? null;
+        return $this->textAt($object[$member] ?? null, "{$at}.{$member}");
+    }
+
+    /**
+     * What {@see text()} reads, or null with no problem where there is no such member.
+     *
+     * @param  array<array-key, mixed>  $object
+     */
+    public function optionalText(array $object, string $member, string $at): ?string
+    {
+        return array_key_exists($member, $object) ? $this->text($object, $member, $at) : null;
+    }
+
+    private function textAt(mixed $value, string $at): ?string
+    {
         if (is_string($value) && preg_match(self::TEXT, $value) === 1) {
             return $value;
         }
 
-        $this->report("{$at}.{$member}", 'is not text without control characters');
+        $this->report($at, 'is not text without control characters');
 
         return null;
+    }
+
+    /**
+     * A list of what {@see text()} reads, or null and a problem: one short is not the list that was sent.
+     *
+     * @return list<string>|null
+     */
+    public function names(mixed $value, string $at): ?array
+    {
+        return $this->items($value, $at, fn (mixed $item, string $at): ?string => $this->textAt($item, $at));
+    }
+
+    /**
+     * A list with every item read, or null where it is no list or `$read` answers null for one of them.
+     *
+     * @template T
+     *
+     * @param  callable(mixed, string): (T|null)  $read  given an item and where it is, to report what it cannot read
+     * @return list<T>|null
+     */
+    public function items(mixed $value, string $at, callable $read, string $problem = 'is not a list'): ?array
+    {
+        if (! is_array($value) || ! array_is_list($value)) {
+            $this->report($at, $problem);
+
+            return null;
+        }
+
+        $items = [];
+        foreach ($value as $index => $sent) {
+            $item = $read($sent, "{$at}[{$index}]");
+            if ($item === null) {
+                return null;
+            }
+            $items[] = $item;
+        }
+
+        return $items;
+    }
+
+    /**
+     * Text of any kind, or null where there is none.
+     *
+     * @param  array<array-key, mixed>  $object
+     */
+    public function optionalProse(array $object, string $member, string $at): ?string
+    {
+        $value = $object[$member] ?? null;
+        if (array_key_exists($member, $object) && ! is_string($value)) {
+            $this->report("{$at}.{$member}", 'is not text');
+        }
+
+        return is_string($value) ? $value : null;
+    }
+
+    /**
+     * A yes or a no, or null where there is none.
+     *
+     * @param  array<array-key, mixed>  $object
+     */
+    public function flag(array $object, string $member, string $at): ?bool
+    {
+        $value = $object[$member] ?? null;
+        if (array_key_exists($member, $object) && ! is_bool($value)) {
+            $this->report("{$at}.{$member}", 'is not true or false');
+        }
+
+        return is_bool($value) ? $value : null;
+    }
+
+    /** Text short enough to become part of an id or a name. */
+    public function spelling(mixed $value, string $at): ?string
+    {
+        if (is_string($value) && $this->isSpelling($value)) {
+            return $value;
+        }
+
+        $this->report($at, 'is '.self::NOT_A_SPELLING);
+
+        return null;
+    }
+
+    public function isSpelling(string $value): bool
+    {
+        // Bytes first, as no character takes more than four, so a huge one is refused without being read.
+        return strlen($value) <= self::MAX_SPELLING * 4
+            && preg_match('/\A.{1,'.self::MAX_SPELLING.'}\z/su', $value) === 1
+            && preg_match(self::TEXT, $value) === 1;
     }
 
     /**
@@ -203,18 +314,30 @@ final class ValueReader
     /**
      * @param  array<array-key, mixed>  $object
      * @param  list<string>  $read
+     * @return bool whether every member is one of them
      */
-    public function reportUnread(array $object, array $read, string $at): void
+    public function reportUnread(array $object, array $read, string $at): bool
     {
+        $all = true;
         foreach (array_keys($object) as $member) {
             if (! in_array((string) $member, $read, true)) {
                 $this->report($at, "has a `{$member}`, which is not read");
+                $all = false;
             }
         }
+
+        return $all;
     }
 
     public function report(string $at, string $problem): void
     {
-        $this->problems[] = PlainText::of("{$at} {$problem}.");
+        $said = "{$at} {$problem}.";
+        if (strlen($said) > self::MAX_PROBLEM) {
+            // The end says what is wrong, so the middle goes.
+            $half = intdiv(self::MAX_PROBLEM, 2);
+            $said = mb_strcut($said, 0, $half, 'UTF-8').'…'.mb_strcut($said, -$half, null, 'UTF-8');
+        }
+
+        $this->problems[] = PlainText::of($said);
     }
 }

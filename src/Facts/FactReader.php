@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace Docuccino\Core\Facts;
 
+use Docuccino\Core\Patch\Contribution;
+use stdClass;
+
 /**
  * Hands each fact to the reader of its kind: every kind has a reader class of its own. One with none is
  * reported and left out, because an adapter may be newer than what reads it.
@@ -15,6 +18,12 @@ final class FactReader
     /** What a fact of any kind may carry. */
     public const array MEMBERS = ['fact', 'affects', 'producer', 'layer', 'specificity', 'confidence', 'source'];
 
+    /** The parts a fact can affect that say nothing of who may call the operation. The operation as a whole is not one. */
+    private const string OTHER_PARTS = '/\A(path|query|header|cookie|body|response(:([1-5](XX|\d\d)|default))?)\z/';
+
+    /** The same of a JSON Pointer into the operation. */
+    private const string OTHER_TARGETS = '#\A/(parameters|requestBody|responses)(/|\z)#';
+
     public static function read(mixed $value, string $at, ValueReader $reader): ?Fact
     {
         $fact = $reader->object($value, $at);
@@ -25,8 +34,52 @@ final class FactReader
 
         return match ($kind) {
             ParameterFact::KIND => ParameterFactReader::read($fact, $at, $reader),
+            OperationFact::KIND => OperationFactReader::read($fact, $at, $reader),
+            SecurityFact::KIND => SecurityFactReader::read($fact, $at, $reader),
+            AuthorizationFact::KIND => AuthorizationFactReader::read($fact, $at, $reader),
             default => self::unread($kind, $at, $reader),
         };
+    }
+
+    /**
+     * Whether a fact that could not be read may have said who the operation is for. Publishing the operation
+     * without it could show as open what is not, so this answers yes unless the fact shows it said something else.
+     */
+    public static function mayRestrict(mixed $value): bool
+    {
+        $fact = $value instanceof stdClass ? get_object_vars($value) : $value;
+        if (! is_array($fact)) {
+            return true;
+        }
+
+        $affects = $fact['affects'] ?? null;
+        $another = is_string($affects) && preg_match(self::OTHER_PARTS, $affects) === 1;
+
+        return match ($fact['fact'] ?? null) {
+            OperationFact::KIND, SecurityFact::KIND, AuthorizationFact::KIND => true,
+            ParameterFact::KIND => $affects === 'operation' || $affects === 'security',
+            // It writes where its target says, whatever it says it affects.
+            'openapi' => ! $another || ! is_string($fact['target'] ?? null) || preg_match(self::OTHER_TARGETS, $fact['target']) !== 1,
+            default => ! $another,
+        };
+    }
+
+    /**
+     * What every kind writes of {@see MEMBERS}.
+     *
+     * @return array<string, mixed>
+     */
+    public static function envelope(string $kind, string $affects, Contribution $by): array
+    {
+        return [
+            'fact' => $kind,
+            'affects' => $affects,
+            'producer' => $by->producer,
+            'layer' => $by->layer->label(),
+            ...($by->specificity === 0 ? [] : ['specificity' => $by->specificity]),
+            ...($by->confidence === null ? [] : ['confidence' => $by->confidence]),
+            ...($by->source === null ? [] : ['source' => $by->source->toArray()]),
+        ];
     }
 
     private static function unread(string $kind, string $at, ValueReader $reader): null

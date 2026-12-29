@@ -10,8 +10,7 @@ use Docuccino\Core\Extensions\Context\RouteNotes;
 use Docuccino\Core\Extensions\Contracts\RouteNoteCollector;
 use Docuccino\Core\Extensions\Schema\ComponentNames;
 use Docuccino\Core\Facts\Fact;
-use Docuccino\Core\Facts\FactReader;
-use Docuccino\Core\Facts\ValueReader;
+use Docuccino\Core\Facts\SecurityFact;
 use Docuccino\Core\Support\Hydrate;
 
 /**
@@ -28,7 +27,9 @@ use Docuccino\Core\Support\Hydrate;
  * document transformer publishes is the same warm as cold ({@see RouteNotes}).
  *
  * Its {@see $facts} are what the extensions stated while building it, in order, so whoever reads the facts of
- * a build is told the same whether an operation was built here, in a worker or on an earlier run.
+ * a build is told the same whether an operation was built here, in a worker or on an earlier run. They are
+ * kept as the data {@see Fact::toArray()} gives and never parsed, so no fact can make an entry unreadable:
+ * an application may write what a bundle would refuse.
  *
  * What a fragment does NOT carry is an identity: the id tree is stamped on the way out
  * ({@see OperationIdentities}), so one stored entry serves every document whose shaping config
@@ -53,7 +54,7 @@ final readonly class OperationFragment
      * @param  array<string, string>  $componentSecuritySchemeBases  name → the name that scheme asked for
      * @param  array<string, array<string, list<string>>>  $notes  {@see RouteNotes} channel → key → values this route contributed to a document-level aggregate
      * @param  bool  $webhook  whether this operation is published under `webhooks` instead of `paths`, in which case {@see $path} is the webhook's name rather than a path template
-     * @param  list<Fact>  $facts
+     * @param  list<array<string, mixed>>  $facts
      */
     public function __construct(
         public string $path,
@@ -93,7 +94,7 @@ final readonly class OperationFragment
         $operation = ComponentNames::rename($this->operation->toArray(), $schemas);
         $operation = ComponentNames::rename($operation, $responses, 'responses');
         if ($securitySchemes !== [] && $this->operation->security !== null) {
-            $operation['security'] = self::renameSecurity($this->operation->security, $securitySchemes);
+            $operation['security'] = SecurityFact::renamed($this->operation->security, $securitySchemes);
         }
 
         $schemaIds = [];
@@ -123,7 +124,7 @@ final readonly class OperationFragment
             componentSecuritySchemeBases: ComponentNames::rekey($this->componentSecuritySchemeBases, $securitySchemes),
             notes: $this->notes,
             webhook: $this->webhook,
-            facts: $this->facts,
+            facts: array_map(static fn (array $fact): array => SecurityFact::renamedIn($fact, $securitySchemes), $this->facts),
         );
     }
 
@@ -154,30 +155,6 @@ final readonly class OperationFragment
     }
 
     /**
-     * A `security` requirement names its scheme as a KEY, not through a `$ref`, so the schema rewriter
-     * cannot reach it — this is the same repointing for that one shape.
-     *
-     * @param  list<array<string, mixed>>  $security
-     * @param  array<string, string>  $renames
-     * @return list<array<string, mixed>>
-     */
-    private static function renameSecurity(array $security, array $renames): array
-    {
-        $out = [];
-
-        foreach ($security as $requirement) {
-            $renamed = [];
-            foreach ($requirement as $name => $scopes) {
-                $renamed[$renames[(string) $name] ?? (string) $name] = $scopes;
-            }
-
-            $out[] = $renamed;
-        }
-
-        return $out;
-    }
-
-    /**
      * @return array<string, mixed>
      */
     public function toArray(): array
@@ -198,27 +175,15 @@ final readonly class OperationFragment
             'componentSecuritySchemeBases' => $this->componentSecuritySchemeBases,
             'notes' => $this->notes,
             'webhook' => $this->webhook,
-            'facts' => array_map(static fn (Fact $fact): array => $fact->toArray(), $this->facts),
+            'facts' => $this->facts,
         ];
     }
 
     /**
-     * Null where a fact in it cannot be read back whole, because a fragment with fewer facts than the build
-     * stated is a different one.
-     *
      * @param  array<string, mixed>  $data
      */
-    public static function fromArray(array $data): ?self
+    public static function fromArray(array $data): self
     {
-        $reader = new ValueReader;
-        $facts = [];
-        foreach ($reader->list($data['facts'] ?? [], 'facts') as $index => $fact) {
-            $facts[] = FactReader::read($fact, "facts[{$index}]", $reader);
-        }
-        if ($reader->problems() !== []) {
-            return null;
-        }
-
         /** @var array<string, mixed> $operation */
         $operation = is_array($data['operation'] ?? null) ? $data['operation'] : [];
 
@@ -241,7 +206,7 @@ final readonly class OperationFragment
                 $keys,
             )),
             webhook: ($data['webhook'] ?? null) === true,
-            facts: array_values(array_filter($facts)),
+            facts: Hydrate::listOfMaps($data['facts'] ?? null) ?? [],
         );
     }
 }

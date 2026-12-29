@@ -476,6 +476,18 @@ final class OperationDraft
     }
 
     /**
+     * The same as data, which is how a fragment and a bundle carry them.
+     *
+     * @internal The shape of a fact is still a draft.
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function factData(): array
+    {
+        return array_map(static fn (Fact $fact): array => $fact->toArray(), $this->facts);
+    }
+
+    /**
      * @internal Not part of the frozen extension-author surface — it hands back the (also
      * `@internal`) {@see PatchGuard}. Extensions read winning state via {@see producerFor()} /
      * {@see resolvedField()}.

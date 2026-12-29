@@ -75,19 +75,13 @@ final readonly class ParameterFact implements Fact
         }
 
         return [
-            'fact' => self::KIND,
-            'affects' => $this->in,
-            'producer' => $this->by->producer,
-            'layer' => $this->by->layer->label(),
-            ...($this->by->specificity === 0 ? [] : ['specificity' => $this->by->specificity]),
-            ...($this->by->confidence === null ? [] : ['confidence' => $this->by->confidence]),
+            ...FactReader::envelope(self::KIND, $this->in, $this->by),
             'name' => $this->name,
             'type' => ['kind' => 'scalar', 'scalar' => $this->scalar],
             'presence' => $this->required ? 'required' : 'optional',
             ...($this->description === null ? [] : ['description' => $this->description]),
             ...($this->default === null ? [] : ['default' => $this->default]),
             ...($constraints === [] ? [] : ['constraints' => $constraints]),
-            ...($this->by->source === null ? [] : ['source' => $this->by->source->toArray()]),
         ];
     }
 }

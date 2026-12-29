@@ -27,10 +27,7 @@ final class ParameterFactReader
             return null;
         }
 
-        $description = $fact['description'] ?? null;
-        if (array_key_exists('description', $fact) && ! is_string($description)) {
-            $reader->report($at.'.description', 'is not text');
-        }
+        $description = $reader->optionalProse($fact, 'description', $at);
 
         $default = $fact['default'] ?? null;
         if (array_key_exists('default', $fact) && ($scalar !== 'int' || ! is_int($default))) {
@@ -48,7 +45,7 @@ final class ParameterFactReader
             scalar: $scalar,
             required: $presence === 'required',
             by: $by,
-            description: is_string($description) ? $description : null,
+            description: $description,
             notes: $notes,
             default: is_int($default) ? $default : null,
             minimum: $bounds['minimum'] ?? null,
