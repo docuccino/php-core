@@ -9,6 +9,7 @@ use Docuccino\Core\Facts\FactReader;
 use Docuccino\Core\Facts\OperationFact;
 use Docuccino\Core\Facts\ParameterFact;
 use Docuccino\Core\Facts\SecurityFact;
+use Docuccino\Core\Facts\TypedFact;
 use Docuccino\Core\Facts\ValueReader;
 use Docuccino\Core\Patch\Contribution;
 use Docuccino\Core\Pipeline\FragmentCache;
@@ -30,7 +31,7 @@ beforeEach(function (): void {
 afterEach(fn () => removeTemporaryDirectory($this->directory));
 
 /** A query parameter, told apart by its description. */
-$said = static fn (string $description, Contribution $by, string $name = 'token'): ParameterFact => new ParameterFact('query', $name, 'string', true, $by, $description);
+$said = static fn (string $description, Contribution $by, string $name = 'token'): ParameterFact => new ParameterFact('query', $name, ['type' => 'string'], true, $by, $description);
 
 /** @param  list<Fact>  $facts */
 $stated = static function (array $facts): OperationDraft {
@@ -72,8 +73,8 @@ it('forgets what was stated about a parameter that is taken away, and nothing el
 
 it('gives back from the cache every fact that went in', function () use ($stated): void {
     $facts = [
-        new ParameterFact('query', 'page', 'int', false, Contribution::integration('links', new Source('app/Links.php', 3, 'App\Links::show'), 1.0), 'The page.', ['One.'], 0, 0, 5),
-        new ParameterFact('query', 'token', 'string', true, Contribution::attribute(specificity: 2)),
+        new ParameterFact('query', 'page', ['type' => 'integer', 'minimum' => 0, 'maximum' => 5], false, Contribution::integration('links', new Source('app/Links.php', 3, 'App\Links::show'), 1.0), 'The page.', ['One.'], 0),
+        new ParameterFact('query', 'token', ['type' => 'string'], true, Contribution::attribute(specificity: 2)),
     ];
     $operation = $stated($facts);
     ($this->cache)()->put('key', new OperationFragment('/a', 'get', $operation->freeze(), 'GET /a', facts: $operation->factData()), []);
@@ -117,28 +118,68 @@ it('renames a scheme in the facts wherever it renames it in the operation', func
     }
 });
 
+it('forgets what was stated about the members of a parameter that is taken away', function () use ($said, $stated): void {
+    $by = Contribution::integration('links');
+    $filter = new ParameterFact('query', 'filter', ['type' => 'object', 'additionalProperties' => ['type' => 'string']], false, $by, bracketed: true);
+    // Stated before there was a `filter` to be a member of, so it has a parameter of its own.
+    $own = $said('Own.', Contribution::attribute(), 'filter[own]');
+    $header = new ParameterFact('header', 'filter', ['type' => 'string'], false, $by);
+    $operation = $stated([$own, $filter, $said('Status.', Contribution::attribute(), 'filter[status]'), $header, $said('Other.', $by, 'filters')]);
+    expect($operation->parameterKeys())->toBe(['header:filter', 'query:filter', 'query:filter[own]', 'query:filters']);
+
+    $operation->removeParameter('query', 'filter');
+
+    expect(array_column($operation->facts(), 'name'))->toBe(['filter[own]', 'filter', 'filters'])
+        ->and($stated($operation->facts())->freeze()->toArray())->toBe($operation->freeze()->toArray());
+});
+
+it('says which names are a member of a parameter, and makes none by asking', function (): void {
+    $operation = new OperationDraft;
+    $operation->parameter('query', 'filter')->set('style', 'deepObject', Contribution::integration('links'));
+    $operation->parameter('query', 'page')->setRequired(true, Contribution::integration('links'));
+    $before = $operation->freeze()->toArray();
+
+    $members = array_filter(['filter[status]', 'filter[a][b]', 'filter', 'filters[a]', 'page[size]', 'other[a]'], $operation->hasMember(...));
+
+    expect($members)->toBe(['filter[status]', 'filter[a][b]'])
+        ->and($operation->freeze()->toArray())->toBe($before);
+});
+
 /**
  * A fact outlives what it was applied to in two ways: the draft drops that part, or the components it names
- * are renamed. Every kind says here which methods drop it, and whether it names a component.
+ * are renamed. Every kind says here which methods drop it, and gives one of itself that names a component.
  */
 it('has every kind of fact answer for what takes it away and what renames it', function (): void {
+    $by = Contribution::integration('links');
+    $a = ['$ref' => '#/components/schemas/A'];
     $kinds = [
-        AuthorizationFact::KIND => ['removers' => [], 'namesComponents' => false],
-        OperationFact::KIND => ['removers' => [], 'namesComponents' => false],
-        ParameterFact::KIND => ['removers' => ['removeParameter'], 'namesComponents' => false],
-        SecurityFact::KIND => ['removers' => [], 'namesComponents' => true],
+        AuthorizationFact::KIND => ['removers' => [], 'naming' => []],
+        OperationFact::KIND => ['removers' => [], 'naming' => []],
+        ParameterFact::KIND => ['removers' => ['removeParameter'], 'naming' => array_map(static fn (array $schema): Fact => new ParameterFact('query', 'token', $schema, null, $by), [
+            $a, ['type' => 'array', 'items' => $a], ['type' => 'object', 'additionalProperties' => ['anyOf' => [['type' => 'null'], $a]]], ['type' => 'object', 'not' => $a],
+        ])],
+        SecurityFact::KIND => ['removers' => [], 'naming' => [new SecurityFact([['A' => []]], $by)]],
     ];
 
     $found = [];
     foreach (phpSourcesIn(dirname(__DIR__, 2).'/src') as $path => $file) {
         $class = 'Docuccino\\Core\\'.str_replace(['/', '.php'], ['\\', ''], $path);
-        if (str_starts_with($path, 'Facts/') && is_subclass_of($class, Fact::class)) {
+        if (str_starts_with($path, 'Facts/') && is_subclass_of($class, Fact::class) && class_exists($class)) {
             $found[] = $class::KIND;
+            // One that states a type names components, so it owes an example.
+            expect($kinds[$class::KIND]['naming'] !== [])->toBe(is_subclass_of($class, TypedFact::class) || $class === SecurityFact::class);
         }
     }
-    expect($found)->toBe(array_keys($kinds))
-        // OperationFragment::withRenamedComponents() renames in these alone, so it has to change with the next that does.
-        ->and(array_keys(array_filter($kinds, static fn (array $kind): bool => $kind['namesComponents'])))->toBe([SecurityFact::KIND]);
+    expect($found)->toBe(array_keys($kinds));
+
+    foreach (array_merge(...array_column($kinds, 'naming')) as $fact) {
+        $data = $fact->toArray();
+        ($this->cache)()->put('key', new OperationFragment('/a', 'get', (new OperationDraft)->freeze(), 'GET /a', facts: [$data]), []);
+        $renamed = ($this->cache)()->get('key')?->withRenamedComponents(['A' => 'B'], [], ['A' => 'B'])->facts;
+
+        expect(json_encode($data))->toMatch('#"A"|/A"#')
+            ->and(json_encode($renamed))->toBe(preg_replace('#(["/])A"#', '$1B"', (string) json_encode([$data])));
+    }
 
     // Whatever unsets part of a draft takes something away, whatever it is called.
     $finder = new NodeFinder;

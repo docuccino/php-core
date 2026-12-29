@@ -18,7 +18,7 @@ use Docuccino\Core\Support\Arr;
 $fact = static fn (array $members = []): ParameterFact => new ParameterFact(...[
     'in' => 'query',
     'name' => 'token',
-    'scalar' => 'string',
+    'schema' => ['type' => 'string'],
     'required' => true,
     'by' => Contribution::integration('links'),
     ...$members,
@@ -41,19 +41,19 @@ it('publishes each member where a reader of the document looks for it', function
     'its name' => [['name' => 'filter[a]'], ['name'], 'filter[a]'],
     'a required one' => [['required' => true], ['required'], true],
     'one that may be left out' => [['required' => false], ['required'], false],
-    'text' => [['scalar' => 'string'], ['schema', 'type'], 'string'],
-    'a whole number' => [['scalar' => 'int'], ['schema', 'type'], 'integer'],
+    'text' => [['schema' => ['type' => 'string']], ['schema', 'type'], 'string'],
+    'a whole number' => [['schema' => ['type' => 'integer']], ['schema', 'type'], 'integer'],
     'a description' => [['description' => 'The token.'], ['description'], 'The token.'],
     'no description' => [[], ['description'], null],
-    'a default' => [['scalar' => 'int', 'default' => 30], ['schema', 'default'], 30],
-    'a default of 0' => [['scalar' => 'int', 'default' => 0], ['schema', 'default'], 0],
-    'no default' => [['scalar' => 'int', 'minimum' => 1], ['schema', 'default'], null],
-    'a lower bound' => [['scalar' => 'int', 'minimum' => 1], ['schema', 'minimum'], 1],
-    'a lower bound of 0' => [['scalar' => 'int', 'minimum' => 0], ['schema', 'minimum'], 0],
-    'no lower bound' => [['scalar' => 'int', 'maximum' => 5], ['schema', 'minimum'], null],
-    'an upper bound' => [['scalar' => 'int', 'maximum' => 100], ['schema', 'maximum'], 100],
-    'an upper bound of 0' => [['scalar' => 'int', 'maximum' => 0], ['schema', 'maximum'], 0],
-    'no upper bound' => [['scalar' => 'int', 'minimum' => 1], ['schema', 'maximum'], null],
+    'a default' => [['schema' => ['type' => 'integer'], 'default' => 30], ['schema', 'default'], 30],
+    'a default of 0' => [['schema' => ['type' => 'integer'], 'default' => 0], ['schema', 'default'], 0],
+    'no default' => [['schema' => ['type' => 'integer', 'minimum' => 1]], ['schema', 'default'], null],
+    'a lower bound' => [['schema' => ['type' => 'integer', 'minimum' => 1]], ['schema', 'minimum'], 1],
+    'a lower bound of 0' => [['schema' => ['type' => 'integer', 'minimum' => 0]], ['schema', 'minimum'], 0],
+    'no lower bound' => [['schema' => ['type' => 'integer', 'maximum' => 5]], ['schema', 'minimum'], null],
+    'an upper bound' => [['schema' => ['type' => 'integer', 'maximum' => 100]], ['schema', 'maximum'], 100],
+    'an upper bound of 0' => [['schema' => ['type' => 'integer', 'maximum' => 0]], ['schema', 'maximum'], 0],
+    'no upper bound' => [['schema' => ['type' => 'integer', 'minimum' => 1]], ['schema', 'maximum'], null],
     'a note and no description' => [['notes' => ['Send it whole.']], ['description'], 'Send it whole.'],
 ]);
 
@@ -79,4 +79,18 @@ it('keeps a note under a description written over the fact\'s own', function (st
     'its own description, which says it' => ['The token. Send it whole.', null, 'The token. Send it whole.'],
     'its own description, which does not' => ['The token.', null, 'The token. Send it whole.'],
     'an author\'s description' => ['The token. Send it whole.', 'My token.', 'My token. Send it whole.'],
+]);
+
+/** What was found adds up, and what an author declares takes the place of it. */
+it('adds what is found, and replaces it with what is declared', function (Contribution $by, array $schema): void {
+    $operation = new OperationDraft;
+    $operation->state(new ParameterFact('query', 'a', ['type' => 'object', 'additionalProperties' => ['type' => 'string']], null, Contribution::fallback()));
+    $operation->state(new ParameterFact('query', 'a', ['type' => 'string'], null, $by));
+    $published = $operation->freeze()->toArray()['parameters'][0]['schema'];
+    unset($published['x-docuccino']);
+
+    expect($published)->toBe($schema);
+})->with([
+    'found' => [Contribution::integration('links'), ['type' => 'string', 'additionalProperties' => ['type' => 'string']]],
+    'declared' => [Contribution::attribute(), ['type' => 'string']],
 ]);

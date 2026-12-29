@@ -6,6 +6,8 @@ namespace Docuccino\Core\Draft;
 
 use Docuccino\Core\Document\NodeExtension;
 use Docuccino\Core\Document\Operation;
+use Docuccino\Core\Extensions\Validation\DeepObjectMembers;
+use Docuccino\Core\Extensions\Validation\FieldPath;
 use Docuccino\Core\Facts\Fact;
 use Docuccino\Core\Facts\ParameterFact;
 use Docuccino\Core\Patch\Contribution;
@@ -149,11 +151,35 @@ final class OperationDraft
         $key = ParameterDraft::keyFor($in, $name);
         unset($this->parameters[$key]);
 
-        // What was stated about it goes too, or a replay of the facts would bring it back.
-        $this->facts = array_values(array_filter(
-            $this->facts,
-            static fn (Fact $fact): bool => ! $fact instanceof ParameterFact || ParameterDraft::keyFor($fact->in, $fact->name) !== $key,
-        ));
+        // What was stated about it goes too, or a replay of the facts would bring it back. So does what was stated
+        // about its members, which had no parameter of their own and would now be given one.
+        $this->facts = array_values(array_filter($this->facts, function (Fact $fact) use ($in, $name, $key): bool {
+            if (! $fact instanceof ParameterFact || $fact->in !== $in) {
+                return true;
+            }
+
+            $stated = ParameterDraft::keyFor($fact->in, $fact->name);
+
+            return $stated !== $key && (isset($this->parameters[$stated]) || $in !== 'query' || ! self::isInside($fact->name, $name));
+        }));
+    }
+
+    /**
+     * Whether a bracketed query name is a member of a parameter published as one object ({@see DeepObjectMembers}).
+     *
+     * @internal Asked by whoever states facts, which are still a draft.
+     */
+    public function hasMember(string $name): bool
+    {
+        return (new DeepObjectMembers($this))->claims($name);
+    }
+
+    /** Whether one bracketed query name is under another, `filter[status]` under `filter`. */
+    private static function isInside(string $name, string $container): bool
+    {
+        $under = FieldPath::fromQueryName($container);
+
+        return $under !== null && array_slice(FieldPath::fromQueryName($name) ?? [], 0, count($under)) === $under;
     }
 
     public function response(string $status): ResponseDraft

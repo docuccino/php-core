@@ -46,6 +46,16 @@ final class DeepObjectMembers
         return $resolved === null ? null : $resolved[0]->property($resolved[1]);
     }
 
+    /**
+     * Whether a container claims the name, asked without minting anything: {@see schemaFor()}'s own answer.
+     *
+     * @internal Core-only: a producer is answered by {@see OperationDraft::hasMember()}.
+     */
+    public function claims(string $name): bool
+    {
+        return $this->container($name) !== null;
+    }
+
     /** Record one member's stated requiredness. `null` is the ABSENT statement and records nothing. */
     public function stateRequired(string $name, ?bool $required): void
     {

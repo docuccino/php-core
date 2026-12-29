@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace Docuccino\Core\Facts;
 
+use Docuccino\Core\Draft\SchemaKeywords;
+use Docuccino\Core\Patch\Layer;
+
 /**
  * Reads a `parameter` fact. A part that says who sends what has to be readable or the fact is left out; one
  * that only describes the parameter is left out alone.
@@ -12,95 +15,173 @@ namespace Docuccino\Core\Facts;
  */
 final class ParameterFactReader
 {
+    private const array MEMBERS = ['name', 'type', 'schema', 'presence', 'description', 'default', 'defaultUnchecked', 'examples', 'keys', 'binding', 'constraints'];
+
+    /** What may be a header's name, which is a token of RFC 9110. */
+    private const string TOKEN = '/\A[!#$%&\'*+.^_`|~0-9A-Za-z-]+\z/';
+
     /** @param  array<array-key, mixed>  $fact */
     public static function read(array $fact, string $at, ValueReader $reader): ?ParameterFact
     {
-        $reader->reportUnread($fact, [...FactReader::MEMBERS, 'name', 'type', 'presence', 'description', 'default', 'constraints'], $at);
+        $reader->reportUnread($fact, [...FactReader::MEMBERS, ...self::MEMBERS], $at);
 
-        $in = $reader->oneOf($fact, 'affects', ['query'], $at);
+        $in = $reader->oneOf($fact, 'affects', ['path', 'query', 'header', 'cookie'], $at);
         $name = $reader->text($fact, 'name', $at);
-        $scalar = self::scalar($fact['type'] ?? null, $at.'.type', $reader);
-        $presence = $reader->oneOf($fact, 'presence', ['required', 'optional'], $at);
+        $literal = array_key_exists('schema', $fact);
+        $typed = $literal || array_key_exists('type', $fact);
+        $schema = match (true) {
+            $literal => TypeReader::literal($fact['schema'], $at.'.schema', $reader),
+            $typed => FactType::read($fact['type'], $at.'.type', $reader),
+            default => null,
+        };
+        $presence = array_key_exists('presence', $fact) ? $reader->oneOf($fact, 'presence', ['required', 'optional'], $at) : null;
         $by = $reader->contribution($fact, $at);
 
-        if ($in === null || $name === null || $scalar === null || $presence === null || $by === null) {
+        if ($in === null || $name === null || $by === null || ($typed && $schema === null) || ($presence === null && array_key_exists('presence', $fact))) {
+            return null;
+        }
+        if ($literal && array_key_exists('type', $fact)) {
+            $reader->report($at, 'has a `type` and a `schema`, which may say two things');
+
+            return null;
+        }
+        if ($in === 'header' && preg_match(self::TOKEN, $name) !== 1) {
+            $reader->report($at.'.name', 'is not a name a header can have');
+
+            return null;
+        }
+        if ($in === 'path' && $presence === 'optional') {
+            $reader->report($at.'.presence', 'is `optional`, and a path always has all its parameters');
+
             return null;
         }
 
-        $description = $reader->optionalProse($fact, 'description', $at);
-
-        $default = $fact['default'] ?? null;
-        if (array_key_exists('default', $fact) && ($scalar !== 'int' || ! is_int($default))) {
-            $reader->report($at.'.default', 'is not one this reads, which is a whole number for an int');
-            $default = null;
-        }
-
-        [$notes, $bounds] = array_key_exists('constraints', $fact)
-            ? self::constraints($fact['constraints'], $scalar, $at.'.constraints', $reader)
-            : [[], []];
-
-        return new ParameterFact(
-            in: $in,
-            name: $name,
-            scalar: $scalar,
-            required: $presence === 'required',
-            by: $by,
-            description: $description,
-            notes: $notes,
-            default: is_int($default) ? $default : null,
-            minimum: $bounds['minimum'] ?? null,
-            maximum: $bounds['maximum'] ?? null,
-        );
-    }
-
-    /** @return 'string'|'int'|null */
-    private static function scalar(mixed $value, string $at, ValueReader $reader): ?string
-    {
-        $type = $reader->object($value, $at);
-        if ($type === null || $reader->oneOf($type, 'kind', ['scalar'], $at) === null) {
-            return null;
-        }
-
-        $reader->reportUnread($type, ['kind', 'scalar'], $at);
-
-        return $reader->oneOf($type, 'scalar', ['string', 'int'], $at);
-    }
-
-    /**
-     * The notes among a parameter's constraints, and an int's bounds. Any other constraint is left out,
-     * which widens what the document says is accepted and so stays true.
-     *
-     * @param  'string'|'int'  $scalar
-     * @return array{list<string>, array{minimum?: int, maximum?: int}}
-     */
-    private static function constraints(mixed $value, string $scalar, string $at, ValueReader $reader): array
-    {
+        $constraints = array_key_exists('constraints', $fact) ? $reader->list($fact['constraints'], $at.'.constraints') : [];
         $notes = [];
-        $bounds = [];
-        foreach ($reader->list($value, $at) as $index => $item) {
-            $constraint = $reader->object($item, "{$at}[{$index}]");
+        $paraphrased = [];
+        $format = null;
+        foreach ($constraints as $index => $item) {
+            $where = "{$at}.constraints[{$index}]";
+            $constraint = $reader->object($item, $where);
             if ($constraint === null) {
                 continue;
             }
 
             $is = $constraint['is'] ?? null;
-            $note = $constraint['note'] ?? null;
-            $bound = $constraint['value'] ?? null;
-            if ($is === 'note' && is_string($note) && preg_match('/\S/u', $note) === 1) {
-                $reader->reportUnread($constraint, ['is', 'note'], "{$at}[{$index}]");
-                $notes[] = $note;
-            } elseif (($is === 'minimum' || $is === 'maximum') && $scalar === 'int' && is_int($bound)) {
-                $reader->reportUnread($constraint, ['is', 'value'], "{$at}[{$index}]");
-                if (isset($bounds[$is])) {
-                    $reader->report("{$at}[{$index}]", "states a second `{$is}`, so the first stands");
+            if ($is === 'note' && is_string($constraint['note'] ?? null) && preg_match('/\S/u', $constraint['note']) === 1) {
+                $reader->reportUnread($constraint, ['is', 'note', 'inDescription'], $where);
+                if ($reader->flag($constraint, 'inDescription', $where) === true) {
+                    $paraphrased[] = $constraint['note'];
                 } else {
-                    $bounds[$is] = $bound;
+                    $notes[] = $constraint['note'];
                 }
+            } elseif ($is === 'format' && $format === null) {
+                $reader->reportUnread($constraint, ['is', 'value'], $where);
+                $format = $reader->text($constraint, 'value', $where);
             } else {
-                $reader->report("{$at}[{$index}]", 'is not a constraint this reads');
+                $schema = FactType::constrained($schema ?? [], $constraint, $where, $reader);
             }
         }
 
-        return [$notes, $bounds];
+        return new ParameterFact(
+            in: $in,
+            name: $name,
+            schema: $typed ? $schema : null,
+            required: $presence === null ? null : $presence === 'required',
+            by: $by,
+            description: $reader->optionalProse($fact, 'description', $at),
+            notes: $notes,
+            default: self::default($fact, $schema ?? [], $by->layer === Layer::Attribute, $at, $reader),
+            format: $format,
+            example: self::example($fact, $at, $reader),
+            paraphrased: $paraphrased,
+            bracketed: self::bracketed($fact, $in, $at, $reader),
+            binding: self::binding($fact, $in, $at, $reader),
+            defaultUnchecked: $reader->flag($fact, 'defaultUnchecked', $at) === true,
+        );
+    }
+
+    /**
+     * What an author declared is published as they said it, so it is held to no type here.
+     *
+     * @param  array<array-key, mixed>  $fact
+     * @param  array<string, mixed>  $schema
+     */
+    private static function default(array $fact, array $schema, bool $declared, string $at, ValueReader $reader): mixed
+    {
+        if (! array_key_exists('default', $fact)) {
+            return null;
+        }
+
+        if ($fact['default'] === null || (! $declared && SchemaKeywords::survivor($schema, 'default', $fact['default']) === null)) {
+            $reader->report($at.'.default', 'is no value of the type');
+
+            return null;
+        }
+
+        return $fact['default'];
+    }
+
+    /** @param  array<array-key, mixed>  $fact */
+    private static function example(array $fact, string $at, ValueReader $reader): mixed
+    {
+        $examples = array_key_exists('examples', $fact) ? $reader->list($fact['examples'], $at.'.examples') : [];
+        if (count($examples) > 1) {
+            $reader->report($at.'.examples', 'has more than one, and only the first is read');
+        }
+
+        return $examples[0] ?? null;
+    }
+
+    /** @param  array<array-key, mixed>  $fact */
+    private static function bracketed(array $fact, string $in, string $at, ValueReader $reader): bool
+    {
+        if (! array_key_exists('keys', $fact)) {
+            return false;
+        }
+        if ($in !== 'query') {
+            $reader->report($at.'.keys', 'is read of a query parameter alone');
+
+            return false;
+        }
+
+        return $reader->oneOf($fact, 'keys', ['brackets'], $at) !== null;
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $fact
+     * @return array{key?: string, scopedTo?: string, withTrashed?: true}|null
+     */
+    private static function binding(array $fact, string $in, string $at, ValueReader $reader): ?array
+    {
+        if (! array_key_exists('binding', $fact)) {
+            return null;
+        }
+        if ($in !== 'path') {
+            $reader->report($at.'.binding', 'is read of a path parameter alone');
+
+            return null;
+        }
+
+        $binding = $reader->object($fact['binding'], $at.'.binding');
+        if ($binding === null) {
+            return null;
+        }
+
+        $reader->reportUnread($binding, ['key', 'scopedTo', 'withTrashed'], $at.'.binding');
+        $key = $reader->optionalText($binding, 'key', $at.'.binding');
+        $scopedTo = $reader->optionalText($binding, 'scopedTo', $at.'.binding');
+        $read = [];
+        if ($key !== null) {
+            $read['key'] = $key;
+        }
+        if ($scopedTo !== null) {
+            $read['scopedTo'] = $scopedTo;
+        }
+        if ($reader->flag($binding, 'withTrashed', $at.'.binding') === true) {
+            $read['withTrashed'] = true;
+        }
+
+        return $read === [] ? null : $read;
     }
 }

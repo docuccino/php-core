@@ -31,10 +31,10 @@ final class FactsBundle
     private const array METHODS = ['GET', 'PUT', 'POST', 'DELETE', 'OPTIONS', 'HEAD', 'PATCH', 'TRACE', 'QUERY'];
 
     /**
-     * By method, path and host (`''` for none, and in lower case, since hosts are alike in any). Null for an
-     * operation left out, which nothing brings back.
+     * By method, path and host (`''` for none, and in lower case, since hosts are alike in any), each fact by where
+     * it is in the bundle. Null for an operation left out, which nothing brings back.
      *
-     * @var array<string, array<string, array<string, array{facts: list<Fact>, group: string|null}|null>>>
+     * @var array<string, array<string, array<string, array{facts: array<string, Fact>, group: string|null}|null>>>
      */
     private array $operations = [];
 
@@ -97,6 +97,7 @@ final class FactsBundle
         foreach ($reader->list($root['operations'] ?? null, 'operations') as $index => $operation) {
             $bundle->operation($operation, "operations[{$index}]");
         }
+        $bundle->widenWhatIsLost();
 
         return $bundle;
     }
@@ -113,7 +114,9 @@ final class FactsBundle
      */
     public function facts(string $method, string $path, ?string $host = null): ?array
     {
-        return $this->operations[$method][$path][strtolower($host ?? '')]['facts'] ?? null;
+        $facts = $this->operations[$method][$path][strtolower($host ?? '')]['facts'] ?? null;
+
+        return $facts === null ? null : array_values($facts);
     }
 
     /** What the default tag of an operation is made from, where the bundle says. */
@@ -176,6 +179,46 @@ final class FactsBundle
         return $this->reader->problems();
     }
 
+    /**
+     * Has every type, and every fact, that leads to a type nobody could read accept anything.
+     */
+    private function widenWhatIsLost(): void
+    {
+        // All of them as they were sent, since a type already widened no longer shows what it led to.
+        $schemas = [];
+        foreach ($this->types as $key => $type) {
+            $schemas[TypeReferences::to((string) $key)] = $type->schema;
+        }
+        foreach ($this->typedFacts() as $at => [$fact]) {
+            $schemas[$at] = $fact->schema() ?? [];
+        }
+
+        $lost = TypeReferences::lost($schemas);
+        $this->types = TypeReader::widened($this->types, $lost, $this->reader);
+        foreach ($this->typedFacts() as $at => [$fact, $method, $path, $host]) {
+            if (isset($lost[$at], $this->operations[$method][$path][$host])) {
+                $this->reader->report($at, "leads to `{$lost[$at]}`, which is no type that was read, so anything is accepted");
+                $this->operations[$method][$path][$host]['facts'][$at] = $fact->withSchema([]);
+            }
+        }
+    }
+
+    /** @return iterable<string, array{TypedFact, string, string, string}> by where each is, with its operation */
+    private function typedFacts(): iterable
+    {
+        foreach ($this->operations as $method => $paths) {
+            foreach ($paths as $path => $hosts) {
+                foreach ($hosts as $host => $operation) {
+                    foreach ($operation['facts'] ?? [] as $at => $fact) {
+                        if ($fact instanceof TypedFact) {
+                            yield $at => [$fact, $method, $path, (string) $host];
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private function securitySchemes(mixed $value): void
     {
         foreach ($this->reader->object($value, 'securitySchemes') ?? [] as $name => $sent) {
@@ -223,7 +266,7 @@ final class FactsBundle
 
     /**
      * @param  array<array-key, mixed>  $operation
-     * @return array{facts: list<Fact>, group: string|null}|null
+     * @return array{facts: array<string, Fact>, group: string|null}|null
      */
     private function entry(array $operation, ?string $path, string $at): ?array
     {
@@ -266,10 +309,36 @@ final class FactsBundle
             }
         }
 
-        return ['facts' => $facts, 'group' => $this->reader->optionalText($operation, 'group', $at)];
+        return ['facts' => $this->withPathsRequired($facts, $at.'.facts'), 'group' => $this->reader->optionalText($operation, 'group', $at)];
     }
 
-    /** @param  list<Fact>  $facts */
+    /**
+     * The facts, and one more for each path parameter that none of them says is required, as they all are.
+     *
+     * @param  array<string, Fact>  $facts
+     * @return array<string, Fact>
+     */
+    private function withPathsRequired(array $facts, string $at): array
+    {
+        $named = $required = [];
+        foreach ($facts as $fact) {
+            if ($fact instanceof ParameterFact && $fact->in === 'path') {
+                $named[$fact->name] = true;
+                if ($fact->required === true) {
+                    $required[$fact->name] = true;
+                }
+            }
+        }
+
+        foreach (array_keys(array_diff_key($named, $required)) as $name) {
+            $this->reader->report($at, "never say that the path parameter `{$name}` is required, so it is taken to be");
+            $facts["{$at}.{$name}"] = new ParameterFact('path', (string) $name, null, true, Contribution::fallback());
+        }
+
+        return $facts;
+    }
+
+    /** @param  array<array-key, Fact>  $facts */
     private static function draft(array $facts): OperationDraft
     {
         $draft = new OperationDraft;
@@ -302,7 +371,7 @@ final class FactsBundle
         return '/'.implode('/', $segments);
     }
 
-    /** @return list<Fact>|null */
+    /** @return array<string, Fact>|null */
     private function operationFacts(mixed $value, string $at): ?array
     {
         if (! is_array($value) || ! array_is_list($value)) {
@@ -316,7 +385,7 @@ final class FactsBundle
         foreach ($value as $index => $sent) {
             $fact = FactReader::read($sent, "{$at}[{$index}]", $this->reader);
             if ($fact !== null) {
-                $facts[] = $fact;
+                $facts["{$at}[{$index}]"] = $fact;
             } elseif (FactReader::mayRestrict($sent)) {
                 $this->reader->report("{$at}[{$index}]", 'may say who can use the operation, so the operation is left out');
                 $leftOut = true;
