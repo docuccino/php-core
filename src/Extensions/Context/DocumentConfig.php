@@ -38,11 +38,8 @@ final readonly class DocumentConfig
     /**
      * The closed sets the document's keyword settings take, and the default each answers, ordered as
      * the shipped configuration lists them. Declared here because a keyword setting is READ in one
-     * place and ACTED ON in several: `versioning` reaches two policy resolvers, `on_route_error` a
-     * generator, `error_responses` the whole error tier — and a set restated at each of those is a set
-     * that grows in one of them. {@see ConfiguredKeyword} is the reading; the adapter's keyword
-     * catalogue reads the same paths again to REPORT what was refused, because nothing here has
-     * anywhere to put a diagnostic.
+     * place and ACTED ON in several, and a set restated at each of those grows in only one of them.
+     * {@see ConfiguredKeyword} is the reading; the adapter's keyword catalogue REPORTS what was refused.
      *
      * @var non-empty-list<string>
      */
@@ -67,11 +64,6 @@ final readonly class DocumentConfig
     public const array VERSIONING_POLICIES = ['none', 'semver', 'date'];
 
     public const string VERSIONING_DEFAULT = 'none';
-
-    /** @var non-empty-list<string> */
-    public const array ON_ROUTE_ERRORS = ['skeleton', 'omit'];
-
-    public const string ON_ROUTE_ERROR_DEFAULT = 'skeleton';
 
     /**
      * @param  array<string, mixed>  $info  OAS info object (title, version, description …)
@@ -104,7 +96,6 @@ final readonly class DocumentConfig
         // 'default' (the framework's own shapes, plus the implicit ones) or 'none'.
         public string $errorResponses = self::ERROR_RESPONSES_ABSENT,
         public array $overlays = [],
-        public string $onRouteError = self::ON_ROUTE_ERROR_DEFAULT,
         public array $security = [],
         public array $tags = [],
         public array $representation = [],

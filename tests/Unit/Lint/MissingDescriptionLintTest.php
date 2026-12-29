@@ -29,8 +29,6 @@ it('stays quiet when either member carries prose', function (array $operation) u
     'summary' => [['summary' => 'Ping.']],
     'description' => [['description' => 'Answers pong.']],
     'both' => [['summary' => 'Ping.', 'description' => 'Answers pong.']],
-    // A route whose build failed already carries the fallback description, and its own diagnostic.
-    'build-failure fallback' => [['description' => 'Documentation could not be generated for this route.']],
 ]);
 
 it('treats a blank or non-string member as no prose', function (mixed $summary) use ($on): void {
