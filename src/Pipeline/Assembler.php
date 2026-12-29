@@ -52,8 +52,6 @@ final class Assembler
 
     private readonly ClassNames $classNames;
 
-    private readonly BuildWorkers $workers;
-
     public function __construct(
         private readonly string $generatorName,
         private readonly IdentityGenerator $identity = new IdentityGenerator,
@@ -61,11 +59,10 @@ final class Assembler
         private readonly OverlayApplier $overlays = new OverlayApplier,
         private readonly ContentResolver $content = new ContentResolver,
         private readonly SourcePathResolver $paths = new RootRelativeSourcePathResolver(''),
-        ?BuildWorkers $workers = null,
+        private readonly ?TaskRunner $workers = null,
     ) {
         $this->messagePaths = new MessagePaths($this->paths);
         $this->classNames = new ClassNames($this->paths);
-        $this->workers = $workers ?? BuildWorkers::none();
     }
 
     /**
@@ -776,7 +773,7 @@ final class Assembler
 
     /**
      * A run of lints over a copy of the draft as it stands at their turn, which is not the draft when their task
-     * runs ({@see BuildWorkers::later()}), and what they report, a failure as {@see applyTransformers()} reports it.
+     * runs ({@see TaskRunner::later()}), and what they report, a failure as {@see applyTransformers()} reports it.
      *
      * @param  non-empty-list<DocumentLint>  $lints
      * @param  array<string, mixed>  $doc
@@ -784,7 +781,7 @@ final class Assembler
      */
     private function beside(array $lints, array $doc, DocumentConfig $document, string $documentId): Closure
     {
-        $answer = $this->workers->later(function () use ($lints, $doc, $document, $documentId): array {
+        $task = function () use ($lints, $doc, $document, $documentId): array {
             $draft = new UirDocumentDraft($doc);
             $context = new DocumentContext($document, $documentId);
             $failures = [];
@@ -797,7 +794,9 @@ final class Assembler
             }
 
             return array_map(static fn (Diagnostic $diagnostic): array => $diagnostic->toArray(), [...$failures, ...$context->diagnostics->all()]);
-        });
+        };
+        // With nobody to hand it to, the task is its own answer: run here, when it is asked for.
+        $answer = $this->workers?->later($task) ?? $task;
 
         return static fn (): array => array_map(Diagnostic::fromArray(...), $answer());
     }

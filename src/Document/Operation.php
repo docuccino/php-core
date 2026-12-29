@@ -14,6 +14,9 @@ use Docuccino\Core\Support\Hydrate;
  */
 final readonly class Operation
 {
+    /** The OAS range key a redirect is published under when nothing names its code. */
+    public const string REDIRECT_RANGE = '3XX';
+
     /**
      * @param  list<string>  $tags
      * @param  list<Parameter>  $parameters

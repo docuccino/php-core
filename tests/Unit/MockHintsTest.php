@@ -111,6 +111,24 @@ it('drops a class-level hint naming a property the schema hides, and says so', f
         ->toContain('attribute.mock-unknown-property');
 });
 
+it('leaves a member published as a boolean schema alone, and does not call it unpublished', function (): void {
+    $object = ['type' => 'object', 'properties' => ['id' => true, 'not_a_property' => true, 'email' => ['type' => 'string']]];
+
+    [$applied, $diagnostics] = MockHints::apply($object, MockedNode::class);
+
+    expect($applied['properties'])->toBe(['id' => true, 'not_a_property' => true, 'email' => ['type' => 'string', 'x-docuccino' => ['mock' => ['faker' => 'safeEmail', 'seedGroup' => 'person']]]])
+        ->and(implode("\n", array_column($diagnostics, 'message')))->not->toContain("'not_a_property'");
+});
+
+it('follows a property to the key it publishes under, keeping what the member already carries', function (): void {
+    // A class-level hint names a published key; a property's own follows the property to it.
+    $object = ['type' => 'object', 'properties' => ['ref' => ['type' => 'string', 'x-docuccino' => ['provenance' => []]]]];
+
+    [$applied] = MockHints::apply($object, MockedNode::class, ['reference' => 'ref']);
+
+    expect($applied['properties'])->toBe(['ref' => ['type' => 'string', 'x-docuccino' => ['provenance' => [], 'mock' => ['faker' => 'slug']]]]);
+});
+
 it('leaves a class with no #[Mock] byte-identical', function (): void {
     $object = stringObject(['id']);
 

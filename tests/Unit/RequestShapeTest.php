@@ -20,6 +20,8 @@ use Docuccino\Core\Inference\DType\ScalarT;
 use Docuccino\Core\Inference\DType\UnionT;
 use Docuccino\Core\Inference\PropertyMetadata;
 use Docuccino\Core\Tests\Fixtures\HiddenPropertyNode;
+use Docuccino\Core\Tests\Fixtures\Tagged\HalfSealed;
+use Docuccino\Core\Tests\Fixtures\Tagged\HalfSealedMember;
 use Docuccino\Core\Tests\Fixtures\Tagged\Leaf;
 use Docuccino\Core\Tests\Fixtures\Tagged\MisSealed;
 use Docuccino\Core\Tests\Fixtures\Tagged\Node;
@@ -71,7 +73,12 @@ it('weighs a seal by its members, through a member that holds the seal again', f
 });
 
 it('weighs no member of a seal it cannot read, which publishes a bare object', function (): void {
-    expect(($this->reached)(MisSealed::class, []))->toBeFalse();
+    $member = [HalfSealedMember::class => [new PropertyMetadata('stock', new ClassT(WidgetStock::class))]];
+
+    expect(($this->reached)(MisSealed::class, []))->toBeFalse()
+        // One name it can read is not enough, though that member alone has two shapes.
+        ->and(($this->reached)(HalfSealed::class, $member))->toBeFalse()
+        ->and(($this->reached)(HalfSealedMember::class, $member))->toBeTrue();
 });
 
 it('records every class it weighed, since editing any of them can flip the answer', function (): void {
@@ -83,4 +90,12 @@ it('records every class it weighed, since editing any of them can flip the answe
         (string) (new ReflectionClass(Node::class))->getFileName(),
         (string) (new ReflectionClass(Leaf::class))->getFileName(),
     );
+});
+
+it('stops at the first class that settles it, keyed on what it weighed and nothing after', function (): void {
+    $dependencies = new RouteDependencies;
+    $properties = [new PropertyMetadata('id', new ClassT(WidgetStock::class)), new PropertyMetadata('leaf', new ClassT(Leaf::class))];
+
+    expect(($this->reached)(HiddenPropertyNode::class, [HiddenPropertyNode::class => $properties], $dependencies))->toBeTrue()
+        ->and($dependencies->files())->toBe([(string) (new ReflectionClass(HiddenPropertyNode::class))->getFileName()]);
 });

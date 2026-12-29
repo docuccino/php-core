@@ -160,6 +160,9 @@ it('is asked only by the mappers whose property list is the class\'s own declara
     expect($callers)->toBe([
         'ClassTypeToSchema.php',
         'DataSchema.php',
+        // The lookup the class mapper asks through, which passes the question on.
+        'NamedTypes.php',
+        'ReflectedTypes.php',
         'SchemaIdentity.php',
     ]);
 });

@@ -11,7 +11,7 @@ use Docuccino\Core\Draft\SchemaKeywords;
 use Docuccino\Core\Extensions\Contracts\TypeSchemaConverter;
 use Docuccino\Core\Extensions\Schema\ComponentRegistry;
 use Docuccino\Core\Provenance\Source;
-use Docuccino\Core\TypeGrammar\TypeStringParser;
+use Docuccino\Core\TypeGrammar\DeclaredTypeParser;
 
 /**
  * Writes `#[BodyParameter]` declarations into a request-body schema. ONE reader, two declaration
@@ -54,7 +54,7 @@ final class DeclaredBodyFields
     private const string SHARED = 'a reference to a shared component';
 
     public function __construct(
-        private readonly TypeStringParser $types = new TypeStringParser,
+        private readonly DeclaredTypeParser $types,
     ) {}
 
     /**

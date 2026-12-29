@@ -11,7 +11,7 @@ use Docuccino\Core\Extensions\Ordering\Priorities;
 use Docuccino\Core\Extensions\Schema\ComponentRegistry;
 use Docuccino\Core\Extensions\Schema\EnumComponent;
 use Docuccino\Core\Extensions\Schema\EnumDecoration;
-use Docuccino\Core\Extensions\Schema\EnumReflection;
+use Docuccino\Core\Extensions\Schema\SchemaConverter;
 use Docuccino\Core\Extensions\Schema\SchemaResult;
 use Docuccino\Core\Inference\DType\DType;
 use Docuccino\Core\Inference\DType\EnumT;
@@ -43,14 +43,16 @@ final class EnumSchema implements TypeToSchema
             return null;
         }
 
+        $types = SchemaConverter::typesOf($context);
+
         // The enum's declaring file is a fragment-cache dependency — adding or removing a case changes
         // this schema. Recorded even when reflection later falls back to the DType cases.
-        $file = EnumReflection::file($type->fqcn);
+        $file = $types->enumFile($type->fqcn);
         if ($file !== null) {
             $context->dependsOn($file);
         }
 
-        $values = EnumReflection::values($type->fqcn);
+        $values = $types->enumValues($type->fqcn);
         if ($values === []) {
             // Not reflectable here (not autoloadable) — fall back to the DType's case names.
             $values = $type->cases;
@@ -73,8 +75,8 @@ final class EnumSchema implements TypeToSchema
             ],
             $context->representation()->enumNaming,
             $type->cases,
-            // Not reflectable, so no case of it holds a declaration to report.
-            EnumReflection::descriptions($type->fqcn)[0],
+            // Not reflectable, so no case of it holds prose to publish or a declaration to report.
+            [],
         );
 
         // Only a reflectable enum hoists — an un-autoloadable one has no honest name or identity to

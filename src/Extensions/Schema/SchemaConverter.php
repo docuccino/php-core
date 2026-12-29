@@ -48,7 +48,17 @@ final class SchemaConverter implements TypeSchemaConverter
         private readonly RepresentationPolicy $representation = new RepresentationPolicy,
         private readonly RouteDependencies $dependencies = new RouteDependencies,
         private readonly bool $request = false,
+        private readonly NamedTypes $types = new ReflectedTypes,
     ) {}
+
+    /**
+     * The lookup behind a context. {@see SchemaContext} is open to outside implementers, so it does not carry
+     * one: a context that is not this class gets the reflected answers.
+     */
+    public static function typesOf(SchemaContext $context): NamedTypes
+    {
+        return $context instanceof self ? $context->types : new ReflectedTypes;
+    }
 
     /**
      * Convert a top-level type, returning the schema and the confidence accumulated across it

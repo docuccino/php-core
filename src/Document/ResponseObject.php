@@ -13,6 +13,12 @@ use Docuccino\Core\Support\Hydrate;
  */
 final readonly class ResponseObject
 {
+    /** The `x-docuccino.facts` member naming the shared component a response's producer asked for. */
+    public const string COMPONENT = 'component';
+
+    /** The same on a use of a shared response, where its `$ref` points at a component called something else. */
+    public const string CLAIMED_COMPONENT = 'claimedComponent';
+
     /**
      * @param  array<string, mixed>|null  $headers
      * @param  array<string, mixed>|null  $content

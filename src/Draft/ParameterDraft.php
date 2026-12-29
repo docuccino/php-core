@@ -140,12 +140,11 @@ final class ParameterDraft
     }
 
     /**
-     * The `in:name` collection key. This is the one place that convention lives;
-     * {@see OperationDraft} calls through here.
+     * The `in:name` collection key ({@see Parameter::keyFor()}); {@see OperationDraft} calls through here.
      */
     public static function keyFor(string $in, string $name): string
     {
-        return $in.':'.$name;
+        return Parameter::keyFor($in, $name);
     }
 
     public function key(): string

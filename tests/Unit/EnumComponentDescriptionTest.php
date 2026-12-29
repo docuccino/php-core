@@ -13,6 +13,7 @@ use Docuccino\Core\Extensions\Schema\EnumComponent;
 use Docuccino\Core\Extensions\Schema\SchemaConverter;
 use Docuccino\Core\Inference\DType\EnumT;
 use Docuccino\Core\Inference\NullTypeEngine;
+use Docuccino\Core\Tests\Fixtures\CaselessStatus;
 use Docuccino\Core\Tests\Fixtures\DescribedStatus;
 use Docuccino\Core\Tests\Fixtures\FiledStatus;
 use Docuccino\Core\Tests\Fixtures\OverdescribedStatus;
@@ -179,3 +180,27 @@ it('reports it to a producer asking for the inline sentence alone', function ():
 it('still refuses to hoist an enum under a name PHP cannot construct', function () use ($convert): void {
     $convert(UnreadableIdentityStatus::class, new ComponentRegistry);
 })->throws(TypeError::class);
+
+it('builds the body of an enum it will hoist without asking for its name or identity', function (): void {
+    // Those two are asked for when the component is minted and no sooner, so a broken one fails there: a body
+    // neither throws for it nor reports it.
+    $components = new ComponentRegistry;
+    $converter = new SchemaConverter(DefaultTypeMappers::all(), new NullTypeEngine, $components, new RepresentationPolicy);
+
+    $body = (array) EnumComponent::body(UnreadableIdentityStatus::class, $converter);
+
+    expect($body['enum'])->toBe(['draft', 'live'])
+        ->and($components->diagnostics())->toBe([])
+        ->and(static fn () => EnumComponent::reference(UnreadableIdentityStatus::class, $body, $converter))->toThrow(TypeError::class)
+        ->and($components->schemas())->toBe([]);
+});
+
+it('records the file of an enum with no cases, which gaining one has to retire', function (): void {
+    $dependencies = new RouteDependencies;
+    $components = new ComponentRegistry;
+    $converter = new SchemaConverter([new EnumSchema], new NullTypeEngine, $components, new RepresentationPolicy, $dependencies);
+
+    expect($converter->toSchema(new EnumT(CaselessStatus::class))->schema)->toBe(['type' => 'string'])
+        ->and($components->schemas())->toBe([])
+        ->and($dependencies->files())->toBe([(string) (new ReflectionEnum(CaselessStatus::class))->getFileName()]);
+});

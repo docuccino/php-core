@@ -27,7 +27,7 @@ final class OperationDraft
      * is the class that retires it ({@see supersedeStatusRange()}), so whoever else reads the key names
      * it from here rather than spelling it again.
      */
-    public const string REDIRECT_RANGE = '3XX';
+    public const string REDIRECT_RANGE = Operation::REDIRECT_RANGE;
 
     /**
      * The OAS key a body is published under when the code states its status and nothing can read it

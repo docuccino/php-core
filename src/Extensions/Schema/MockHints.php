@@ -56,8 +56,26 @@ final class MockHints
      */
     public static function apply(array $object, string $fqcn, array $keys = []): array
     {
+        $published = is_array($object['properties'] ?? null) ? $object['properties'] : [];
+        [$hints, $diagnostics] = self::read($fqcn, array_keys($published), $keys);
+
+        return [PropertyMembers::hint($object, $hints), $diagnostics];
+    }
+
+    /**
+     * The reading half of {@see apply()}: each hint under the key its property publishes, and what the declarations
+     * got wrong. `$published` is every key the schema has, which a class-level hint has to name one of.
+     *
+     * @internal
+     *
+     * @param  list<string>  $published
+     * @param  array<string, string>  $keys
+     * @return array{0: array<string, MockHint>, 1: list<Diagnostic>}
+     */
+    public static function read(string $fqcn, array $published, array $keys = []): array
+    {
         if (! class_exists($fqcn)) {
-            return [$object, []];
+            return [[], []];
         }
 
         $reflection = new ReflectionClass($fqcn);
@@ -90,10 +108,9 @@ final class MockHints
             $hints[$property] = $hint;
         }
 
-        $published = is_array($object['properties'] ?? null) ? $object['properties'] : [];
-
-        foreach ($hints as $property => $hint) {
-            if (! array_key_exists($property, $published)) {
+        $published = array_flip($published);
+        foreach (array_keys($hints) as $property) {
+            if (! isset($published[$property])) {
                 $diagnostics[] = new Diagnostic(
                     severity: Severity::Warning,
                     code: 'attribute.mock-unknown-property',
@@ -130,24 +147,7 @@ final class MockHints
             $hints[$keys[$property->getName()] ?? $property->getName()] = $hint;
         }
 
-        foreach ($hints as $property => $hint) {
-            if (! is_array($published[$property] ?? null)) {
-                continue;
-            }
-
-            /** @var array<string, mixed> $schema */
-            $schema = $published[$property];
-            $docuccino = is_array($schema['x-docuccino'] ?? null) ? $schema['x-docuccino'] : [];
-            $docuccino['mock'] = $hint;
-            $schema['x-docuccino'] = $docuccino;
-            $published[$property] = $schema;
-        }
-
-        if ($published !== []) {
-            $object['properties'] = $published;
-        }
-
-        return [$object, $diagnostics];
+        return [$hints, $diagnostics];
     }
 
     /**

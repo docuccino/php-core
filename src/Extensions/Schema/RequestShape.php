@@ -6,7 +6,6 @@ namespace Docuccino\Core\Extensions\Schema;
 
 use Docuccino\Core\Extensions\BuiltIn\ClassTypeToSchema;
 use Docuccino\Core\Extensions\Contracts\SchemaContext;
-use Docuccino\Core\Inference\ClassRef;
 use Docuccino\Core\Inference\DType\ClassT;
 use Docuccino\Core\Inference\DType\UnionT;
 use Docuccino\Core\Inference\PropertyMetadata;
@@ -25,23 +24,23 @@ final class RequestShape
     /**
      * Whether a plain object's key is always there. A response carries what is initialised, nullable or
      * not — so a property the constructor assigns on only some paths is optional; a request may leave out
-     * what a default fills in ({@see PropertyPresence}). Where neither can be proved, a nullable type
-     * stands in for "may be absent".
+     * what a default fills in. Where neither can be proved, a nullable type stands in for "may be absent".
      */
-    public static function required(string $fqcn, PropertyMetadata $property, bool $request): bool
+    public static function required(NamedTypes $types, string $fqcn, PropertyMetadata $property, bool $request): bool
     {
         $nullable = $property->type instanceof UnionT && $property->type->containsNull();
 
         return $request
-            ? ! $nullable && ! PropertyPresence::defaulted($fqcn, $property->name)
-            : PropertyPresence::written($fqcn, $property->name, $property->initialised) ?? ! $nullable;
+            ? ! $nullable && ! $types->defaultsProperty($fqcn, $property->name)
+            : $types->writesProperty($fqcn, $property->name, $property->initialised) ?? ! $nullable;
     }
 
     /** Whether any published key of a plain object is required on one side of the wire and not the other. */
     public static function keysDiffer(string $fqcn, SchemaContext $context): bool
     {
+        $types = SchemaConverter::typesOf($context);
         foreach (self::published($fqcn, $context) as $property) {
-            if (self::required($fqcn, $property, true) !== self::required($fqcn, $property, false)) {
+            if (self::required($types, $fqcn, $property, true) !== self::required($types, $fqcn, $property, false)) {
                 return true;
             }
         }
@@ -68,7 +67,7 @@ final class RequestShape
         }
         $seen[$fqcn] = true;
 
-        return (SealedHierarchy::of($fqcn) === null && self::publishedPlain($fqcn, $context) && self::keysDiffer($fqcn, $context))
+        return (SchemaConverter::typesOf($context)->sealed($fqcn) === null && self::publishedPlain($fqcn, $context) && self::keysDiffer($fqcn, $context))
             || self::reachedFrom($fqcn, $context, $seen);
     }
 
@@ -84,14 +83,15 @@ final class RequestShape
     /** @param  array<string, true>  $seen */
     private static function reachedFrom(string $fqcn, SchemaContext $context, array &$seen): bool
     {
-        $context->dependsOn(...DeclarationFiles::of($fqcn));
+        $types = SchemaConverter::typesOf($context);
+        $context->dependsOn(...$types->declarationFiles($fqcn));
 
-        $sealed = SealedHierarchy::of($fqcn);
-        $types = $sealed !== null
-            ? ($sealed->unreadable === [] ? $sealed->members : [])
+        $sealed = $types->sealed($fqcn);
+        $reached = $sealed !== null
+            ? ($sealed[1] === [] ? $sealed[0] : [])
             : array_map(static fn (PropertyMetadata $property) => $property->type, self::published($fqcn, $context));
 
-        foreach ($types as $type) {
+        foreach ($reached as $type) {
             // Read off the serialised form, so every container — list, map, shape, union, a generic's
             // arguments — is walked without this naming them.
             foreach (self::classesIn($type->toArray()) as $class) {
@@ -111,14 +111,15 @@ final class RequestShape
      */
     private static function published(string $fqcn, SchemaContext $context): array
     {
-        $metadata = $context->engine()->classMetadata(new ClassRef($fqcn));
+        $types = SchemaConverter::typesOf($context);
+        $metadata = $types->properties($fqcn, $context);
         $context->dependsOn(...$metadata->dependencyFiles);
 
-        $hidden = SchemaIdentity::hidden($fqcn);
+        $hidden = $types->hiddenProperties($fqcn);
 
         return array_values(array_filter(
             $metadata->properties,
-            static fn (PropertyMetadata $property): bool => ! in_array($property->name, $hidden, true) && ! SchemaIdentity::hidesProperty($fqcn, $property->name),
+            static fn (PropertyMetadata $property): bool => ! in_array($property->name, $hidden, true) && ! $types->hidesProperty($fqcn, $property->name),
         ));
     }
 

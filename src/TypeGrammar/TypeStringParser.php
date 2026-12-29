@@ -42,10 +42,13 @@ use stdClass;
  * attributes — into a {@see DType} through the shared {@see PhpDocParserStack}, the same grammar the engine
  * uses for docblocks.
  */
-final class TypeStringParser
+final class TypeStringParser implements DeclaredTypeParser
 {
     /** Whether `object` is read as the author's word rather than the analyser's — {@see parseDeclared()}. */
     private bool $declared = false;
+
+    /** What {@see parseDeclared()} resolves names against when it is handed no imports of its own. */
+    private ?ImportContext $imports = null;
 
     public function __construct(private readonly PhpDocParserStack $stack = new PhpDocParserStack) {}
 
@@ -68,7 +71,16 @@ final class TypeStringParser
         $author = new self($this->stack);
         $author->declared = true;
 
-        return $author->parse($type, $imports);
+        return $author->parse($type, $imports ?? $this->imports);
+    }
+
+    /** @internal */
+    public function forFile(?string $file): DeclaredTypeParser
+    {
+        $bound = new self($this->stack);
+        $bound->imports = ImportContext::forFile($file);
+
+        return $bound;
     }
 
     public function parse(string $type, ?ImportContext $imports = null): DType
@@ -83,7 +95,7 @@ final class TypeStringParser
             return new UnknownT('unparseable type: '.$type);
         }
 
-        return $this->map($node, $imports);
+        return $this->map($node, $imports ?? $this->imports);
     }
 
     private function map(TypeNode $node, ?ImportContext $imports): DType

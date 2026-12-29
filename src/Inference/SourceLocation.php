@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Docuccino\Core\Inference;
 
+use Docuccino\Core\Provenance\RootRelativeSourcePathResolver;
 use Docuccino\Core\Provenance\Source;
 
 /**
@@ -12,7 +13,7 @@ use Docuccino\Core\Provenance\Source;
  * for deterministic ordering, also nullable.
  *
  * Not the same as {@see Source} — this is the engine's raw absolute-path finding, that's the emitted
- * project-root-relative provenance source. Cross via {@see Source::fromLocation()}.
+ * project-root-relative provenance source. Cross via {@see RootRelativeSourcePathResolver::locate()}.
  */
 final readonly class SourceLocation
 {

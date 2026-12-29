@@ -43,8 +43,11 @@ use Docuccino\Core\Provenance\SourcePathResolver;
  * The gated resolver chains below (response target/status, payload media type, route-binding
  * schema) all take the first non-null answer, so a disabled integration contributes nothing and
  * the default stands.
+ *
+ * It is both what finds a route's facts and what writes them down; {@see OperationContext} is the
+ * second half alone.
  */
-final class RouteContext
+final class RouteContext implements OperationContext
 {
     private ?ActionAnalysis $analysis = null;
 
@@ -147,6 +150,52 @@ final class RouteContext
     ) {
         $this->dependencies = new RouteDependencies;
         $this->notes = new RouteNotes;
+    }
+
+    /** @internal {@see OperationContext}; an extension reads {@see $route}. */
+    public function route(): RouteDescriptor
+    {
+        return $this->route;
+    }
+
+    /** @internal {@see OperationContext}; an extension reads {@see $attributes}. */
+    public function attributes(): AttributeSet
+    {
+        return $this->attributes;
+    }
+
+    /** @internal {@see OperationContext}; an extension reads {@see $document}. */
+    public function document(): DocumentConfig
+    {
+        return $this->document;
+    }
+
+    /** @internal {@see OperationContext}; an extension reads {@see $components}. */
+    public function components(): ComponentRegistry
+    {
+        return $this->components;
+    }
+
+    /**
+     * @return list<string>
+     *
+     * @internal {@see OperationContext}; an extension reads {@see $pathParameters}.
+     */
+    public function pathParameters(): array
+    {
+        return $this->pathParameters;
+    }
+
+    /** @internal {@see OperationContext}; an extension reads {@see $operationId}. */
+    public function operationId(): ?string
+    {
+        return $this->operationId;
+    }
+
+    /** @internal {@see OperationContext}; an extension reads {@see $actionRef}. */
+    public function actionFile(): ?string
+    {
+        return $this->actionRef->file === '' ? null : $this->actionRef->file;
     }
 
     /** Where to analyse the success body, or null to analyse the dispatched action itself. */

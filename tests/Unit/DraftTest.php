@@ -950,3 +950,12 @@ it('states once which declared statuses retire the stand-in', function (string $
     ['100', true], ['200', true], ['204', true], ['399', true],
     ['400', false], ['503', false], ['99', false], ['0', false], ['2XX', false], ['default', false], ['', false], ['2000', false],
 ]);
+
+it('spells the keys an extension reads off a finished document as the document does', function (): void {
+    // Each is written into documents already published, so none may move.
+    expect(ParameterDraft::keyFor('query', 'status'))->toBe('query:status')
+        ->and((new ParameterDraft('query', 'status'))->key())->toBe('query:status')
+        ->and(OperationDraft::REDIRECT_RANGE)->toBe('3XX')
+        ->and(ResponseDraft::COMPONENT)->toBe('component')
+        ->and(ResponseDraft::CLAIMED_COMPONENT)->toBe('claimedComponent');
+});

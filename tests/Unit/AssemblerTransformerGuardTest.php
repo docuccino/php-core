@@ -10,6 +10,7 @@ use Docuccino\Core\Extensions\Context\DocumentContext;
 use Docuccino\Core\Extensions\Contracts\DocumentTransformer;
 use Docuccino\Core\Extensions\Document\UirDocumentDraft;
 use Docuccino\Core\Extensions\Schema\ComponentRegistry;
+use Docuccino\Core\Lint\DocumentLint;
 use Docuccino\Core\Pipeline\Assembler;
 use Docuccino\Core\Pipeline\AssemblyResult;
 use Docuccino\Core\Pipeline\OperationFragment;
@@ -132,4 +133,25 @@ it('names an exception that says nothing by its class', function (): void {
 
     expect($failed)->toHaveCount(1)
         ->and($failed[0]->message)->toContain(RuntimeException::class);
+});
+
+it('runs the lints once, when their report is first asked for, and puts it after every other diagnostic', function (): void {
+    // An assembler given no workers: a build asks last, so a lint started any earlier would hold it up.
+    $lint = new class implements DocumentLint
+    {
+        public int $runs = 0;
+
+        public function transform(UirDocumentDraft $document, DocumentContext $context): void
+        {
+            $this->runs++;
+            $context->report(new Diagnostic(severity: Severity::Info, code: 'demo.lint', message: 'Ran.'));
+        }
+    };
+
+    $result = assembleWithTransformers([$lint, reportingTransformer('demo.transformer')]);
+    expect($lint->runs)->toBe(0);
+
+    expect(array_column($result->diagnostics(), 'code'))->toBe(['demo.transformer', 'demo.lint'])
+        ->and(array_column($result->diagnostics(), 'code'))->toBe(['demo.transformer', 'demo.lint'])
+        ->and($lint->runs)->toBe(1);
 });

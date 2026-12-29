@@ -33,7 +33,7 @@ final class ResponseDraft
      * freezes into so the hoist can read it back off the finished document. Public because it is that
      * wire contract: whoever reads the fact back names it from here rather than spelling it again.
      */
-    public const COMPONENT = 'component';
+    public const COMPONENT = ResponseObject::COMPONENT;
 
     /**
      * What a USE of a shared response says about its claim once the response is hoisted: the name it
@@ -44,7 +44,7 @@ final class ResponseDraft
      * reads, and once the response is shared, which component the use resolves to is the `$ref`'s answer
      * alone.
      */
-    public const CLAIMED_COMPONENT = 'claimedComponent';
+    public const CLAIMED_COMPONENT = ResponseObject::CLAIMED_COMPONENT;
 
     /**
      * {@see COMPONENT_DESCRIPTION}'s counterpart on a use of a shared response: the sentence its claimer

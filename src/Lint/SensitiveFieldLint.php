@@ -8,7 +8,7 @@ use Docuccino\Core\Contract\Pointer;
 use Docuccino\Core\Diagnostics\Diagnostic;
 use Docuccino\Core\Diagnostics\Severity;
 use Docuccino\Core\Document\DocumentMembers;
-use Docuccino\Core\Draft\ParameterDraft;
+use Docuccino\Core\Document\Parameter;
 use Docuccino\Core\Extensions\Context\DocumentContext;
 use Docuccino\Core\Extensions\Document\UirDocumentDraft;
 use Docuccino\Core\Extensions\Ordering\ExtensionOrder;
@@ -135,7 +135,7 @@ final class SensitiveFieldLint implements DocumentLint
 
     /**
      * The token a member is spelled by below $path: its key, except for an entry of a parameter list,
-     * which is spelled by the `in:name` that makes it itself ({@see ParameterDraft::keyFor()}). An entry
+     * which is spelled by the `in:name` that makes it itself ({@see Parameter::keyFor()}). An entry
      * stating neither — a `$ref`, which no finding lands under — keeps its position, as the explainer's
      * does. `components.parameters` is a map of names, which are stable already.
      *
@@ -147,7 +147,7 @@ final class SensitiveFieldLint implements DocumentLint
         $in = is_array($member) ? ($member['in'] ?? null) : null;
         $name = is_array($member) ? ($member['name'] ?? null) : null;
 
-        return $listed && is_string($in) && is_string($name) && $name !== '' ? ParameterDraft::keyFor($in, $name) : (string) $key;
+        return $listed && is_string($in) && is_string($name) && $name !== '' ? Parameter::keyFor($in, $name) : (string) $key;
     }
 
     /**

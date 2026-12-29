@@ -4,10 +4,22 @@ declare(strict_types=1);
 
 use Docuccino\Core\Extensions\BuiltIn\DefaultTypeMappers;
 use Docuccino\Core\Extensions\Context\RepresentationPolicy;
+use Docuccino\Core\Extensions\Context\RouteDependencies;
+use Docuccino\Core\Extensions\Schema\ClassAnnotations;
 use Docuccino\Core\Extensions\Schema\ComponentHoist;
 use Docuccino\Core\Extensions\Schema\ComponentRegistry;
 use Docuccino\Core\Extensions\Schema\SchemaConverter;
+use Docuccino\Core\Inference\ClassMetadata;
+use Docuccino\Core\Inference\DType\ClassT;
+use Docuccino\Core\Inference\DType\ScalarT;
 use Docuccino\Core\Inference\NullTypeEngine;
+use Docuccino\Core\Inference\PropertyMetadata;
+use Docuccino\Core\Tests\Fixtures\DescribedNode;
+use Docuccino\Core\Tests\Fixtures\FiledNode;
+use Docuccino\Core\Tests\Fixtures\PinnedRequestClass;
+use Docuccino\Core\Tests\Fixtures\UnreadableIdentityRequestClass;
+use Docuccino\Core\Tests\Fixtures\WidgetStock;
+use Docuccino\Core\Tests\Support\StubTypeEngine;
 
 /**
  * The dance every class-hoisting mapper delegates: name, cycle-break, publish. What these pin is the
@@ -113,3 +125,115 @@ it('reserves one name however many times a class refers back to itself', functio
             'root' => ['$ref' => '#/components/schemas/Node'],
         ]);
 });
+
+it('keys a fragment on the class before expanding it, and where it only points back at it', function (): void {
+    // Each route keeps its own dependencies, so one that publishes nothing but the `$ref` still has to be
+    // rebuilt when the class it names changes.
+    $file = (new ReflectionClass(DescribedNode::class))->getFileName();
+    $route = static fn (RouteDependencies $files): SchemaConverter => new SchemaConverter([], new NullTypeEngine, new ComponentRegistry, new RepresentationPolicy, $files);
+    [$outer, $inner, $hoist] = [new RouteDependencies, new RouteDependencies, new ComponentHoist];
+    $before = null;
+
+    $hoist->hoist($route($outer), DescribedNode::class, static function () use ($hoist, $route, $outer, $inner, &$before): array {
+        $before = $outer->files();
+
+        return $hoist->hoist($route($inner), DescribedNode::class, static fn (): array => [])->schema;
+    });
+
+    expect($before)->toBe([$file])
+        ->and($inner->files())->toBe([$file]);
+});
+
+it('is sure of a component it published or points at, and unsure of one it could not expand', function (): void {
+    $context = new SchemaConverter([], new NullTypeEngine, new ComponentRegistry);
+    $hoist = new ComponentHoist;
+    $around = static function (?array $body) use ($hoist, $context): array {
+        $inner = null;
+        $outer = $hoist->hoist($context, DescribedNode::class, static function () use ($hoist, $context, $body, &$inner): ?array {
+            $inner = $hoist->hoist($context, DescribedNode::class, static fn (): array => [])->confidence;
+
+            return $body;
+        });
+
+        return [$inner, $outer->confidence];
+    };
+
+    expect($around(['type' => 'object']))->toBe([0.9, 0.9])
+        ->and($around(null))->toBe([0.9, 0.4]);
+});
+
+it('fails on an identity or a name that cannot be read before anything is built or recorded', function (?string $name, ?string $id, string $expected): void {
+    $components = new ComponentRegistry;
+    $files = new RouteDependencies;
+    $context = new SchemaConverter([], new NullTypeEngine, $components, new RepresentationPolicy, $files);
+    $built = false;
+
+    expect(static function () use ($context, $name, $id, &$built): void {
+        (new ComponentHoist)->hoist($context, UnreadableIdentityRequestClass::class, static function () use (&$built): array {
+            $built = true;
+
+            return ['type' => 'object'];
+        }, $name, $id);
+    })->toThrow(TypeError::class, $expected);
+
+    expect($built)->toBeFalse()
+        ->and($files->files())->toBe([])
+        ->and($components->schemas())->toBe([])
+        ->and($components->diagnostics())->toBe([]);
+})->with([
+    'both, where the identity is read first' => [null, null, 'SchemaId::__construct()'],
+    'the identity, under a name the mapper read' => ['Thing', null, 'SchemaId::__construct()'],
+    'the name, under an identity the mapper read' => [null, 'thing.v1', 'SchemaName::__construct()'],
+]);
+
+it('never reads a declared name or identity the mapper has already answered', function (): void {
+    $components = new ComponentRegistry;
+
+    (new ComponentHoist)->hoist(new SchemaConverter([], new NullTypeEngine, $components), UnreadableIdentityRequestClass::class, static fn (): array => ['type' => 'object'], 'Thing', 'thing.v1');
+
+    expect($components->schemaIds())->toBe(['Thing' => 'thing.v1'])
+        ->and($components->diagnostics())->toBe([]);
+});
+
+it('qualifies a pinned identity where a class reaches something a client sends differently', function (bool $request, string $expected): void {
+    $components = new ComponentRegistry;
+    $engine = new StubTypeEngine(classes: [
+        PinnedRequestClass::class => new ClassMetadata(PinnedRequestClass::class, [new PropertyMetadata('stock', new ClassT(WidgetStock::class))]),
+        // A default fills this in: a client may leave it out, and a reader always gets it.
+        WidgetStock::class => new ClassMetadata(WidgetStock::class, [new PropertyMetadata('quantity', ScalarT::int(), initialised: true)]),
+    ]);
+
+    (new ComponentHoist)->hoist(new SchemaConverter(DefaultTypeMappers::all(), $engine, $components, request: $request), PinnedRequestClass::class, static fn (): array => ['type' => 'object']);
+
+    expect(array_values($components->schemaIds()))->toBe([$expected]);
+})->with([
+    'sent' => [true, 'thing.v1#request'],
+    'read' => [false, 'thing.v1'],
+]);
+
+it('reports a sentence it cannot publish only where it would have published it', function (?array $body, array $expected): void {
+    $components = new ComponentRegistry;
+
+    (new ComponentHoist)->hoist(new SchemaConverter([], new NullTypeEngine, $components), FiledNode::class, static fn (): ?array => $body);
+
+    expect(array_column($components->diagnostics(), 'code'))->toBe($expected);
+})->with([
+    'a body that says nothing of itself' => [['type' => 'object'], ['attribute.property-unsupported']],
+    'a class that could not be expanded' => [null, ['attribute.property-unsupported']],
+    'a body the mapper described' => [['type' => 'object', 'description' => 'What the mapper knew.'], []],
+]);
+
+it('keeps the description a body already has, as every other schema of a class does', function (array $body, string $expected): void {
+    $components = new ComponentRegistry;
+    $context = new SchemaConverter(DefaultTypeMappers::all(), new NullTypeEngine, $components, new RepresentationPolicy);
+
+    (new ComponentHoist)->hoist($context, DescribedNode::class, static fn (): array => $body);
+
+    expect($components->schemas()['DescribedNode']['description'] ?? null)->toBe($expected)
+        ->and(ClassAnnotations::describe($body, DescribedNode::class)[0]['description'] ?? null)->toBe($expected);
+})->with([
+    'none' => [['type' => 'object'], 'A single retention policy, as the billing system holds it.'],
+    'null' => [['type' => 'object', 'description' => null], 'A single retention policy, as the billing system holds it.'],
+    'empty' => [['type' => 'object', 'description' => ''], ''],
+    'its own' => [['type' => 'object', 'description' => 'Known.'], 'Known.'],
+]);

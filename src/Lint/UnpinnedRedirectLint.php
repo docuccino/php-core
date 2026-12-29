@@ -6,6 +6,7 @@ namespace Docuccino\Core\Lint;
 
 use Docuccino\Core\Diagnostics\Diagnostic;
 use Docuccino\Core\Diagnostics\Severity;
+use Docuccino\Core\Document\Operation;
 use Docuccino\Core\Draft\OperationDraft;
 use Docuccino\Core\Extensions\Context\DocumentContext;
 use Docuccino\Core\Extensions\Document\UirDocumentDraft;
@@ -30,7 +31,7 @@ use Docuccino\Core\Extensions\Ordering\Priorities;
 #[ExtensionOrder(priority: Priorities::LAST)]
 final class UnpinnedRedirectLint implements DocumentLint
 {
-    private const string RANGE = OperationDraft::REDIRECT_RANGE;
+    private const string RANGE = Operation::REDIRECT_RANGE;
 
     private const string CONCRETE = '/^3\d\d$/D';
 

@@ -16,8 +16,11 @@ use Docuccino\Core\Lint\DocumentLint;
  *
  * @internal
  */
-final readonly class AssemblyResult
+final class AssemblyResult
 {
+    /** @var list<Diagnostic>|null */
+    private ?array $reported = null;
+
     /**
      * @param  array<string, mixed>  $document
      * @param  list<Diagnostic>  $diagnostics
@@ -32,19 +35,24 @@ final readonly class AssemblyResult
      * @param  list<Closure(): list<Diagnostic>>  $outstanding  what each run of lints reports
      */
     public function __construct(
-        public array $document,
-        private array $diagnostics = [],
-        public array $schemaSources = [],
-        private array $outstanding = [],
+        public readonly array $document,
+        private readonly array $diagnostics = [],
+        public readonly array $schemaSources = [],
+        private readonly array $outstanding = [],
     ) {}
 
     /**
      * Everything the assembly reported, which waits for the lints: a build asks once it has nothing else to do.
+     * They are run for the first ask only.
      *
      * @return list<Diagnostic>
      */
     public function diagnostics(): array
     {
+        if ($this->reported !== null) {
+            return $this->reported;
+        }
+
         $diagnostics = $this->diagnostics;
         foreach ($this->outstanding as $pending) {
             foreach ($pending() as $diagnostic) {
@@ -52,6 +60,6 @@ final readonly class AssemblyResult
             }
         }
 
-        return $diagnostics;
+        return $this->reported = $diagnostics;
     }
 }

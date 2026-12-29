@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Docuccino\Core\Provenance;
 
+use Docuccino\Core\Inference\SourceLocation;
+
 /**
  * Turns an absolute source path into a stable, project-root-relative one for provenance
  * `source.file` — provenance only, never identity. Files under the supplied base path relativise
@@ -14,8 +16,8 @@ namespace Docuccino\Core\Provenance;
  * A file under neither — an include path, a class loaded from outside any package — keeps its name
  * and loses the rest. That is a degraded answer and deliberately so: the emitted document may carry
  * no absolute machine path, since the same code on two machines would then emit different bytes. That
- * is the whole rule, and this is the only place it is written down: {@see Source::fromLocation()}
- * relativises by coming here, and {@see MessagePaths} brings it the paths buried in a thrown message
+ * is the whole rule, and this is the only place it is written down: {@see locate()}
+ * relativises by it, and {@see MessagePaths} brings it the paths buried in a thrown message
  * before that message becomes a diagnostic.
  *
  * The composer-ancestor walk is framework-neutral, so it lives in core; each adapter constructs it
@@ -48,6 +50,12 @@ final readonly class RootRelativeSourcePathResolver implements SourcePathResolve
         }
 
         return basename($normalized);
+    }
+
+    /** The engine's raw finding as the provenance record a document may carry, so its path never arrives absolute. */
+    public function locate(SourceLocation $location, ?string $symbol = null): Source
+    {
+        return new Source($this->relative($location->file), $location->line, $symbol);
     }
 
     /** A leading slash, or a Windows drive letter — the paths a machine could be recognised from. */

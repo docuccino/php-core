@@ -524,6 +524,24 @@ it('maps nullable, union and intersection composites', function (): void {
     expect($intersection)->toBeInstanceOf(IntersectionT::class);
 });
 
+it('reads a declared type as the file it is bound to would', function (): void {
+    $file = tempnam(sys_get_temp_dir(), 'imports');
+    copy(dirname(__DIR__).'/Fixtures/ImportSample.php', $file);
+
+    $parser = new TypeStringParser;
+    $bound = $parser->forFile($file);
+    // One declaration site reads many types, so the file is read when it is named and not once per type.
+    unlink($file);
+
+    expect($bound->parseDeclared('MfaChallengeData'))->toEqual(new ClassT('App\\Data\\MfaChallengeData'))
+        ->and($bound->parseDeclared('LocalData'))->toEqual(new ClassT('Docuccino\\Sample\\Http\\LocalData'))
+        ->and($bound->parseDeclared('object'))->toEqual($parser->parseDeclared('object'))
+        ->and($bound instanceof TypeStringParser ? $bound->parse('LocalData') : null)->toEqual(new ClassT('Docuccino\\Sample\\Http\\LocalData'))
+        // Binding hands back another reader: the one asked stays unbound, and no file is no imports.
+        ->and($parser->parseDeclared('LocalData'))->toEqual(new ClassT('LocalData'))
+        ->and($parser->forFile(null)->parseDeclared('LocalData'))->toEqual(new ClassT('LocalData'));
+});
+
 it('resolves unqualified class names against a file import context', function (): void {
     $imports = ImportContext::forFile(dirname(__DIR__).'/Fixtures/ImportSample.php');
     $parser = new TypeStringParser;

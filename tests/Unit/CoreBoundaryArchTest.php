@@ -22,6 +22,8 @@ use Docuccino\Core\Draft\ParameterDraft;
 use Docuccino\Core\Draft\ResponseDraft;
 use Docuccino\Core\Draft\SchemaDraft;
 use Docuccino\Core\Draft\SchemaNotes;
+use Docuccino\Core\Extensions\Context\OperationContext;
+use Docuccino\Core\Extensions\Context\RouteContext;
 use Docuccino\Core\Extensions\Validation\ValidationField;
 use Docuccino\Core\Reader\ArazzoReader;
 use Docuccino\Core\Reader\DocumentReader;
@@ -640,6 +642,42 @@ it('freezes the drafts an extension writes through at the methods they mean to p
     sort($listed);
 
     expect($classes)->toBe($listed);
+});
+
+/**
+ * A step that only writes an operation down is handed facts, so a member that would let it go and find one — the
+ * engine, the analysis, a trace, the action reference — is refused by not being on this list. It is not a promise to
+ * extension authors either: they are handed a RouteContext, and what that adds to answer the interface is marked.
+ */
+it('keeps every way to find a fact, and every promise, off the context a writing step is handed', function (): void {
+    $offered = array_map(
+        static fn (ReflectionMethod $method): string => $method->getName(),
+        (new ReflectionClass(OperationContext::class))->getMethods(),
+    );
+    sort($offered);
+
+    expect($offered)->toBe([
+        'actionFile',
+        'actionSource',
+        'attributes',
+        'components',
+        'converter',
+        'dependencies',
+        'document',
+        'notes',
+        'operationId',
+        'pathParameters',
+        'representation',
+        'requestConverter',
+        'route',
+        'validation',
+    ])
+        ->and(coreMarkedInternal((new ReflectionClass(OperationContext::class))->getDocComment()))->toBeTrue()
+        ->and(is_subclass_of(RouteContext::class, OperationContext::class))->toBeTrue();
+
+    foreach (['actionFile', 'attributes', 'components', 'document', 'operationId', 'pathParameters', 'route'] as $added) {
+        expect(coreMarkedInternal((new ReflectionMethod(RouteContext::class, $added))->getDocComment()))->toBeTrue($added);
+    }
 });
 
 /**

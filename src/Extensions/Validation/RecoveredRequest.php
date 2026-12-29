@@ -24,6 +24,7 @@ use Docuccino\Core\Inference\ClassRef;
 use Docuccino\Core\Patch\Contribution;
 use Docuccino\Core\Provenance\ClassNames;
 use Docuccino\Core\Support\Fqcn;
+use Docuccino\Core\TypeGrammar\TypeStringParser;
 
 /**
  * Applies a {@see ValidationSchema} to an operation the one way every request-schema source shares:
@@ -54,7 +55,7 @@ final class RecoveredRequest
     private const READ_VERBS = ['get', 'head'];
 
     public function __construct(
-        private readonly DeclaredBodyFields $fields = new DeclaredBodyFields,
+        private readonly DeclaredBodyFields $fields = new DeclaredBodyFields(new TypeStringParser),
     ) {}
 
     /**

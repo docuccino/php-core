@@ -44,6 +44,12 @@ final readonly class Parameter
         public array $rest = [],
     ) {}
 
+    /** The `in:name` a parameter is known by, since the pair is what makes it itself. */
+    public static function keyFor(string $in, string $name): string
+    {
+        return $in.':'.$name;
+    }
+
     /**
      * @param  array<string, mixed>  $data
      */

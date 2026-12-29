@@ -63,13 +63,26 @@ final class PropertyAnnotations
      */
     public static function apply(array $object, string $fqcn, array $keys = []): array
     {
-        if (! class_exists($fqcn)) {
-            return [$object, []];
-        }
-
         $published = is_array($object['properties'] ?? null) ? $object['properties'] : [];
-        if ($published === []) {
-            return [$object, []];
+        [$stated, $diagnostics] = self::read($fqcn, array_keys(array_filter($published, is_array(...))), $keys);
+
+        return [PropertyMembers::state($object, $stated), $diagnostics];
+    }
+
+    /**
+     * The reading half of {@see apply()}: what each property says, under the key it publishes, and what it said that
+     * a property schema cannot hold. `$published` is every key with a schema to write to; no other property is read.
+     *
+     * @internal
+     *
+     * @param  list<string>  $published
+     * @param  array<string, string>  $keys
+     * @return array{0: array<string, array{description?: string, example?: mixed}>, 1: list<Diagnostic>}
+     */
+    public static function read(string $fqcn, array $published, array $keys = []): array
+    {
+        if (! class_exists($fqcn) || $published === []) {
+            return [[], []];
         }
 
         // The name every diagnostic below stands a property against. `$fqcn` is whatever the caller was
@@ -78,46 +91,45 @@ final class PropertyAnnotations
         // which a published diagnostic may carry ({@see ClassNames}).
         $site = ClassNames::publishable($fqcn);
 
+        $published = array_flip($published);
+        $stated = [];
         $diagnostics = [];
         foreach ((new ReflectionClass($fqcn))->getProperties() as $property) {
             $key = $keys[$property->getName()] ?? $property->getName();
-            if (! is_array($published[$key] ?? null)) {
+            if (! isset($published[$key])) {
                 continue;
             }
 
-            /** @var array<string, mixed> $schema */
-            $schema = $published[$key];
-            $published[$key] = self::annotate($schema, $property, $site, $diagnostics);
+            // Two properties may publish under one key, where the later one wins what both say.
+            $stated[$key] = array_replace($stated[$key] ?? [], self::said($property, $site, $diagnostics));
         }
 
-        $object['properties'] = $published;
-
-        return [$object, $diagnostics];
+        return [$stated, $diagnostics];
     }
 
     /**
-     * One property's schema with its declarations applied. `$declaring` is the publishable class name
-     * {@see apply()} resolved, so the site is composed around it rather than around a raw `class-string`.
+     * What one property's declarations say. `$declaring` is the publishable class name {@see read()} resolved, so
+     * the site is composed around it rather than around a raw `class-string`.
      *
-     * @param  array<string, mixed>  $schema
      * @param  list<Diagnostic>  $diagnostics
-     * @return array<string, mixed>
+     * @return array{description?: string, example?: mixed}
      */
-    private static function annotate(array $schema, ReflectionProperty $property, string $declaring, array &$diagnostics): array
+    private static function said(ReflectionProperty $property, string $declaring, array &$diagnostics): array
     {
+        $said = [];
         $site = $declaring.'::$'.$property->getName();
 
         $text = self::describedText($property, $site, $diagnostics);
         if ($text !== null) {
-            $schema['description'] = $text;
+            $said['description'] = $text;
         }
 
         $example = self::exampleValue($property, $site, $diagnostics);
         if ($example !== null) {
-            $schema['example'] = $example[0];
+            $said['example'] = $example[0];
         }
 
-        return $schema;
+        return $said;
     }
 
     /**

@@ -10,26 +10,23 @@ use Docuccino\Core\Extensions\Contracts\SchemaContext;
 use Docuccino\Core\Extensions\Contracts\TypeToSchema;
 use Docuccino\Core\Extensions\Schema\ComponentHoist;
 use Docuccino\Core\Extensions\Schema\DocumentedExamples;
-use Docuccino\Core\Extensions\Schema\MockHints;
-use Docuccino\Core\Extensions\Schema\PropertyAnnotations;
+use Docuccino\Core\Extensions\Schema\NamedTypes;
+use Docuccino\Core\Extensions\Schema\PropertyMembers;
 use Docuccino\Core\Extensions\Schema\RequestShape;
-use Docuccino\Core\Extensions\Schema\SchemaIdentity;
+use Docuccino\Core\Extensions\Schema\SchemaConverter;
 use Docuccino\Core\Extensions\Schema\SchemaResult;
-use Docuccino\Core\Extensions\Schema\SealedHierarchy;
-use Docuccino\Core\Inference\ClassRef;
 use Docuccino\Core\Inference\DType\ClassT;
 use Docuccino\Core\Inference\DType\DType;
+use Docuccino\Core\Inference\DType\EnumT;
 use Docuccino\Core\Inference\DType\UnionT;
-use Docuccino\Core\Provenance\ClassNames;
 use Docuccino\Core\Support\NameList;
 
 /**
- * A named class → an object schema hoisted to `components.schemas` and referenced by `$ref`. Properties
- * come from {@see TypeEngine::classMetadata()} less whatever `#[Hidden]` denies, read through
- * {@see SchemaIdentity} so a plain DTO hides a property exactly as a Data class or a model does. Being
- * the framework-agnostic fallback, it is the ONLY mapper a plain DTO reaches, so it leaves the component
- * name and diff identity to {@see ComponentHoist}'s attribute fallback rather than forcing the short name.
- * A sealed interface or abstract class publishes the union of what it permits ({@see SealedHierarchy}).
+ * A named class → an object schema hoisted to `components.schemas` and referenced by `$ref`. Everything it
+ * knows of the class it asks {@see NamedTypes}, each question only once it needs the answer. Being the
+ * framework-agnostic fallback, it is the ONLY mapper a plain DTO reaches, so it leaves the component name
+ * and diff identity to {@see ComponentHoist}'s lookup rather than forcing the short name. A sealed type
+ * publishes the union of what it permits.
  */
 final class ClassTypeToSchema implements TypeToSchema
 {
@@ -49,24 +46,25 @@ final class ClassTypeToSchema implements TypeToSchema
         }
 
         $fqcn = $type->fqcn;
+        $types = SchemaConverter::typesOf($context);
 
-        $sealed = SealedHierarchy::of($fqcn);
+        $sealed = $types->sealed($fqcn);
         if ($sealed !== null) {
-            return $this->hoist->hoist($context, $fqcn, static fn (): ?array => self::sealed($fqcn, $sealed, $context));
+            return $this->hoist->hoist($context, $fqcn, static fn (): ?array => self::sealed($fqcn, $sealed, $types, $context));
         }
 
         // A request shape that differs from the response one is its own component; one that doesn't is
         // the same shape, and stays the one component both sides reference. What it reaches is weighed
         // by the hoist, for every mapper ({@see RequestShape}).
         $schemaId = $context->describesRequest() && RequestShape::keysDiffer($fqcn, $context)
-            ? SchemaIdentity::publishedId($fqcn, 'request')
+            ? $types->publishedId($fqcn, 'request')
             : null;
 
-        return $this->hoist->hoist($context, $fqcn, function () use ($fqcn, $context): ?array {
-            $metadata = $context->engine()->classMetadata(new ClassRef($fqcn));
+        return $this->hoist->hoist($context, $fqcn, static function () use ($fqcn, $types, $context): ?array {
+            $metadata = $types->properties($fqcn, $context);
 
-            // The class's reflected source is a fragment-cache dependency — adding or retyping a
-            // property must invalidate any warm fragment that referenced it.
+            // Where the properties were read from: adding or retyping one must invalidate any warm
+            // fragment that referenced it.
             $context->dependsOn(...$metadata->dependencyFiles);
 
             if ($metadata->properties === []) {
@@ -75,7 +73,7 @@ final class ClassTypeToSchema implements TypeToSchema
                 return null;
             }
 
-            $hidden = SchemaIdentity::hidden($fqcn);
+            $hidden = $types->hiddenProperties($fqcn);
 
             $properties = [];
             $required = [];
@@ -85,7 +83,7 @@ final class ClassTypeToSchema implements TypeToSchema
             foreach ($metadata->properties as $property) {
                 $considered[] = $property->name;
 
-                if (in_array($property->name, $hidden, true) || SchemaIdentity::hidesProperty($fqcn, $property->name)) {
+                if (in_array($property->name, $hidden, true) || $types->hidesProperty($fqcn, $property->name)) {
                     continue;
                 }
 
@@ -94,14 +92,12 @@ final class ClassTypeToSchema implements TypeToSchema
                     $schema['description'] = $property->summary;
                 }
                 $properties[$property->name] = $schema;
-                if (RequestShape::required($fqcn, $property, $context->describesRequest())) {
+                if (RequestShape::required($types, $fqcn, $property, $context->describesRequest())) {
                     $required[] = $property->name;
                 }
             }
 
-            foreach (SchemaIdentity::unmatchedHidden($fqcn, $considered) as $diagnostic) {
-                $context->diagnostic($diagnostic);
-            }
+            self::report($context, $types->unmatchedHidden($fqcn, $considered));
 
             if ($properties === []) {
                 // Everything the class exposes is hidden — same degradation as an unexpandable class.
@@ -116,28 +112,36 @@ final class ClassTypeToSchema implements TypeToSchema
             // Docblock prose (30) then the attributes (40) — the same order the `description` above is
             // written in, so an author who writes both gets the attribute.
             $object = DocumentedExamples::applyTo($context, $object, $fqcn, $metadata->properties);
-            $object = PropertyAnnotations::applyTo($context, $object, $fqcn);
 
-            return MockHints::applyTo($context, $object, $fqcn);
+            [$stated, $refused] = $types->propertyProse($fqcn, array_keys($properties));
+            self::report($context, $refused);
+            $object = PropertyMembers::state($object, $stated);
+
+            [$hints, $refused] = $types->mockHints($fqcn, array_keys($properties));
+            self::report($context, $refused);
+
+            return PropertyMembers::hint($object, $hints);
         }, schemaId: $schemaId);
     }
 
     /**
      * The union a seal permits, or null (the bare object, reported) where it names a non-subtype.
      *
+     * @param  array{0: list<ClassT|EnumT>, 1: list<string>}  $sealed  {@see NamedTypes::sealed()}
      * @return array<string, mixed>|null
      */
-    private static function sealed(string $fqcn, SealedHierarchy $sealed, SchemaContext $context): ?array
+    private static function sealed(string $fqcn, array $sealed, NamedTypes $types, SchemaContext $context): ?array
     {
-        if ($sealed->unreadable !== []) {
+        [$members, $unreadable] = $sealed;
+        if ($unreadable !== []) {
             $context->diagnostic(new Diagnostic(
                 severity: Severity::Warning,
                 code: 'docblock.sealed-unreadable',
                 message: sprintf(
                     'The @phpstan-sealed tag on %1$s names %2$s, which %3$s not a class extending or implementing it, so a value typed %1$s is published as a bare object.',
-                    ClassNames::publishable($fqcn),
-                    NameList::of($sealed->unreadable),
-                    count($sealed->unreadable) === 1 ? 'is' : 'are',
+                    $types->publishableName($fqcn),
+                    NameList::of($unreadable),
+                    count($unreadable) === 1 ? 'is' : 'are',
                 ),
                 help: 'Name every permitted subtype by a class the file can resolve — imported, or fully qualified — and only classes that really extend or implement the sealed type.',
             ));
@@ -145,6 +149,14 @@ final class ClassTypeToSchema implements TypeToSchema
             return null;
         }
 
-        return $context->convert(UnionT::of($sealed->members));
+        return $context->convert(UnionT::of($members));
+    }
+
+    /** @param  list<Diagnostic>  $diagnostics */
+    private static function report(SchemaContext $context, array $diagnostics): void
+    {
+        foreach ($diagnostics as $diagnostic) {
+            $context->diagnostic($diagnostic);
+        }
     }
 }

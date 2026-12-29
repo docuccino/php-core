@@ -21,7 +21,7 @@ use Throwable;
  *
  * @internal
  */
-final class BuildWorkers
+final class BuildWorkers implements TaskRunner
 {
     /** Cold operations each worker has to be worth: below it, forking costs more than it saves. */
     public const int MIN_OPERATIONS = 8;

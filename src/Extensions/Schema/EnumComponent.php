@@ -6,7 +6,6 @@ namespace Docuccino\Core\Extensions\Schema;
 
 use Docuccino\Core\Diagnostics\Diagnostic;
 use Docuccino\Core\Extensions\Contracts\SchemaContext;
-use Docuccino\Core\Support\Fqcn;
 
 /**
  * Where an enum class becomes a published component: its body, its name, its identity, and the sentence
@@ -26,12 +25,23 @@ use Docuccino\Core\Support\Fqcn;
 final class EnumComponent
 {
     /**
+     * The lookup these answers come from, for a producer in an integration that has a question of its own,
+     * about an enum or any other type the application named.
+     *
+     * @internal
+     */
+    public static function types(SchemaContext $context): NamedTypes
+    {
+        return SchemaConverter::typesOf($context);
+    }
+
+    /**
      * Whether this class hoists at all. Only a reflectable enum has an honest name and identity to pin;
      * everything stays inline when the policy is off.
      */
     public static function hoists(string $fqcn, SchemaContext $context): bool
     {
-        return $context->representation()->enumComponents && enum_exists($fqcn);
+        return $context->representation()->enumComponents && self::types($context)->isEnum($fqcn);
     }
 
     /**
@@ -43,13 +53,14 @@ final class EnumComponent
      */
     public static function body(string $fqcn, SchemaContext $context): ?array
     {
-        $values = EnumReflection::values($fqcn);
+        $types = self::types($context);
+        $values = $types->enumValues($fqcn);
         if ($values === []) {
             return null;
         }
 
         $allInt = $values === array_filter($values, 'is_int');
-        [$descriptions, $unreadable] = EnumReflection::descriptions($fqcn);
+        [$descriptions, $unreadable] = $types->enumDescriptions($fqcn);
 
         $schema = EnumDecoration::apply(
             [
@@ -57,12 +68,12 @@ final class EnumComponent
                 'enum' => $allInt ? $values : array_map(strval(...), $values),
             ],
             $context->representation()->enumNaming,
-            EnumReflection::names($fqcn),
+            $types->enumNames($fqcn),
             $descriptions,
         );
 
         // Inline, nothing reads the name or the identity it would be registered under.
-        $unminted = self::hoists($fqcn, $context) ? [] : SchemaIdentity::unreadable($fqcn);
+        $unminted = self::hoists($fqcn, $context) ? [] : $types->unreadableIdentity($fqcn);
 
         $description = self::stated($fqcn, $context, [...$unreadable, ...$unminted]);
         if ($description !== null) {
@@ -86,7 +97,9 @@ final class EnumComponent
      */
     public static function description(string $fqcn, SchemaContext $context): ?string
     {
-        return self::stated($fqcn, $context, [...EnumReflection::descriptions($fqcn)[1], ...SchemaIdentity::unreadable($fqcn)]);
+        $types = self::types($context);
+
+        return self::stated($fqcn, $context, [...$types->enumDescriptions($fqcn)[1], ...$types->unreadableIdentity($fqcn)]);
     }
 
     /**
@@ -96,18 +109,22 @@ final class EnumComponent
      */
     private static function stated(string $fqcn, SchemaContext $context, array $unreadable): ?string
     {
-        $context->dependsOn(...DeclarationFiles::of($fqcn));
+        $types = self::types($context);
+        $context->dependsOn(...$types->declarationFiles($fqcn));
 
         // Here for the same reason: a `#[CaseDescription]` PHP cannot build — or, inline, a `#[SchemaName]`
-        // or `#[SchemaId]` ({@see SchemaIdentity::unreadable()}) — is reported by every producer that asks
+        // or `#[SchemaId]` ({@see NamedTypes::unreadableIdentity()}) — is reported by every producer that asks
         // about the enum at all, rather than by whichever remembered to.
         foreach ($unreadable as $diagnostic) {
             $context->diagnostic($diagnostic);
         }
 
-        $description = ClassAnnotations::applyTo($context, [], $fqcn)['description'] ?? null;
+        [$description, $refused] = $types->description($fqcn);
+        foreach ($refused as $diagnostic) {
+            $context->diagnostic($diagnostic);
+        }
 
-        return is_string($description) ? $description : null;
+        return $description;
     }
 
     /**
@@ -118,11 +135,13 @@ final class EnumComponent
      */
     public static function reference(string $fqcn, array $schema, SchemaContext $context): array
     {
+        $types = self::types($context);
+
         /** @var array<string, string> */
         return $context->reference(
-            SchemaIdentity::name($fqcn) ?? Fqcn::short($fqcn),
+            $types->componentName($fqcn),
             $schema,
-            SchemaIdentity::publishedId($fqcn),
+            $types->publishedId($fqcn),
         );
     }
 }

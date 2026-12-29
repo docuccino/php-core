@@ -6,7 +6,6 @@ namespace Docuccino\Core\Extensions\Schema;
 
 use Docuccino\Core\Extensions\BuiltIn\ClassTypeToSchema;
 use Docuccino\Core\Extensions\Contracts\SchemaContext;
-use Docuccino\Core\Support\Fqcn;
 
 /**
  * The shared skeleton for any schema mapper that lifts a class to a reusable `components.schemas`
@@ -14,7 +13,7 @@ use Docuccino\Core\Support\Fqcn;
  * Resource, JSON:API resource, Eloquent model) all delegate the same dance:
  *
  * 1. resolve the component name (`#[SchemaName]`, else the short class name) and diff identity
- *    (`#[SchemaId]`, else the FQCN) via {@see SchemaIdentity}, its request facet where the class reaches
+ *    (`#[SchemaId]`, else the FQCN) via {@see NamedTypes}, its request facet where the class reaches
  *    a request shape ({@see RequestShape});
  * 2. cycle-break — a self-reference found mid-expansion returns a `$ref` rather than recursing into
  *    the class forever, taking a name through {@see SchemaContext::reserveComponentName()} at the
@@ -23,8 +22,8 @@ use Docuccino\Core\Support\Fqcn;
  *    `{type: object}` at low confidence when the builder can't analyse the class.
  *
  * A class that describes ITSELF with `#[Description]` is described here rather than in each mapper, so
- * every class this lifts gets it from one place ({@see ClassAnnotations}) — a body that already carries
- * a description keeps it.
+ * every class this lifts gets it from one place ({@see NamedTypes::description()}) — a body that already
+ * carries a description keeps it.
  *
  * A name is only ever reserved for a `$ref` that has already gone out, and the expansion state is
  * unwound whatever the builder does — an engine failure mid-build must not leave a class marked
@@ -46,19 +45,21 @@ final class ComponentHoist
      * may recurse back through the chain into the same mapper — a self-reference is cycle-broken with
      * a `$ref` — and returning null degrades to a bare `{type: object}`.
      *
-     * `$schemaName`/`$schemaId` override the {@see SchemaIdentity} pair when a mapper reads them from
-     * its own reflection (spatie facts, say); null falls back to the attribute pair.
+     * `$schemaName`/`$schemaId` override the {@see NamedTypes} pair when a mapper reads them from
+     * its own reflection (spatie facts, say); null falls back to the lookup's.
      *
      * @param  callable(): (array<string, mixed>|null)  $build
      */
     public function hoist(SchemaContext $context, string $fqcn, callable $build, ?string $schemaName = null, ?string $schemaId = null): SchemaResult
     {
+        $types = SchemaConverter::typesOf($context);
+
         // A class reaching a request shape is one too, whichever mapper hoists it.
-        $id = $schemaId ?? SchemaIdentity::publishedId($fqcn, $context->describesRequest() && RequestShape::reached($fqcn, $context) ? 'request' : '');
-        $name = $schemaName ?? SchemaIdentity::name($fqcn) ?? Fqcn::short($fqcn);
+        $id = $schemaId ?? $types->publishedId($fqcn, $context->describesRequest() && RequestShape::reached($fqcn, $context) ? 'request' : '');
+        $name = $schemaName ?? $types->componentName($fqcn);
 
         // Adding a `#[Description]` has to invalidate the fragment that published without one.
-        $context->dependsOn(...DeclarationFiles::of($fqcn));
+        $context->dependsOn(...$types->declarationFiles($fqcn));
 
         if (isset($this->expanding[$fqcn])) {
             $this->reservations[$fqcn] ??= $context->reserveComponentName($name, $id);
@@ -80,13 +81,38 @@ final class ComponentHoist
             // something, so the degraded object goes out under it rather than leaving a dangling `$ref`.
             // It still says what the class IS: a shape that could not be analysed is exactly where the
             // one sentence the author wrote about it is worth most.
-            $degraded = ClassAnnotations::applyTo($context, ['type' => 'object'], $fqcn);
+            $degraded = self::described($types, $context, ['type' => 'object'], $fqcn);
 
             return $reserved === null
                 ? new SchemaResult($degraded, 0.4)
                 : new SchemaResult($context->reference($reserved, $degraded, $id), 0.4);
         }
 
-        return new SchemaResult($context->reference($name, ClassAnnotations::applyTo($context, $body, $fqcn), $id), 0.9);
+        return new SchemaResult($context->reference($name, self::described($types, $context, $body, $fqcn), $id), 0.9);
+    }
+
+    /**
+     * `$schema` with the sentence the class states about itself, asked for only where the body has none, as
+     * {@see ClassAnnotations::describe()} does.
+     *
+     * @param  array<string, mixed>  $schema
+     * @return array<string, mixed>
+     */
+    private static function described(NamedTypes $types, SchemaContext $context, array $schema, string $fqcn): array
+    {
+        if (isset($schema['description'])) {
+            return $schema;
+        }
+
+        [$description, $refused] = $types->description($fqcn);
+        foreach ($refused as $diagnostic) {
+            $context->diagnostic($diagnostic);
+        }
+
+        if ($description !== null) {
+            $schema['description'] = $description;
+        }
+
+        return $schema;
     }
 }

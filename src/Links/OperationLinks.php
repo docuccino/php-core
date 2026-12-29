@@ -21,6 +21,9 @@ use Throwable;
  */
 final readonly class OperationLinks
 {
+    /** The route-notes channel these travel on, from the reader that records them to the join. */
+    public const string CHANNEL = 'response-link';
+
     /**
      * @param  array<string, BindingTake>  $takes  path parameter → what it takes
      * @param  list<BodyGive>  $gives

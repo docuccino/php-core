@@ -147,6 +147,17 @@ it('says nothing about a property the schema does not publish', function (): voi
         ->and(array_filter($diagnostics, static fn (Diagnostic $d): bool => str_contains($d->message, 'unpublished')))->toBe([]);
 });
 
+it('neither writes nor reports on a member published as a boolean schema', function (): void {
+    // `valueless` carries an #[Example] that is reported wherever there is a member to put one on.
+    $object = ['type' => 'object', 'properties' => ['valueless' => true, 'tenant' => ['type' => 'string']]];
+
+    [$applied, $diagnostics] = PropertyAnnotations::apply($object, AnnotatedNode::class);
+
+    expect($applied['properties']['valueless'])->toBeTrue()
+        ->and($applied['properties']['tenant']['description'])->toBe('Who owns the invoice.')
+        ->and($diagnostics)->toBe([]);
+});
+
 it('follows a property to the key it publishes under', function (): void {
     // A mapper whose wire names differ from its properties — spatie's #[MapName] — hands over the map,
     // and the declaration lands on the published key rather than the PHP one.
@@ -156,6 +167,15 @@ it('follows a property to the key it publishes under', function (): void {
 
     expect($applied['properties']['owning_tenant'])
         ->toBe(['type' => 'string', 'description' => 'Who owns the invoice.', 'example' => 'acme-corp']);
+});
+
+it('lets the later of two properties under one key win what both say, and keeps the rest', function (): void {
+    $object = ['type' => 'object', 'properties' => ['invoice' => ['type' => 'string']]];
+
+    [$applied] = PropertyAnnotations::apply($object, AnnotatedNode::class, ['tenant' => 'invoice', 'documented' => 'invoice']);
+
+    expect($applied['properties']['invoice'])
+        ->toBe(['type' => 'string', 'description' => 'What a consumer needs to know.', 'example' => 'acme-corp']);
 });
 
 it('leaves a class with no property declarations byte-identical', function (): void {
