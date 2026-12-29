@@ -80,8 +80,8 @@ final class OperationDraft
 
     private readonly DescriptionNotes $descriptionNotes;
 
-    /** @var list<Fact> */
-    private array $facts = [];
+    /** @var list<Fact>|null null where nobody asked for them, as in every build that writes no bundle */
+    private ?array $facts = null;
 
     private ?string $id = null;
 
@@ -91,6 +91,19 @@ final class OperationDraft
     {
         $this->guard = new PatchGuard;
         $this->descriptionNotes = new DescriptionNotes;
+    }
+
+    /**
+     * One that keeps what it is told, for whoever writes the facts of a build down.
+     *
+     * @internal The shape of a fact is still a draft.
+     */
+    public static function keepingFacts(): self
+    {
+        $operation = new self;
+        $operation->facts = [];
+
+        return $operation;
     }
 
     public function setOperationId(?string $value, Contribution $by): PatchResult
@@ -153,7 +166,7 @@ final class OperationDraft
 
         // What was stated about it goes too, or a replay of the facts would bring it back. So does what was stated
         // about its members, which had no parameter of their own and would now be given one.
-        $this->facts = array_values(array_filter($this->facts, function (Fact $fact) use ($in, $name, $key): bool {
+        $this->facts = $this->facts === null ? null : array_values(array_filter($this->facts, function (Fact $fact) use ($in, $name, $key): bool {
             if (! $fact instanceof ParameterFact || $fact->in !== $in) {
                 return true;
             }
@@ -477,26 +490,28 @@ final class OperationDraft
     }
 
     /**
-     * Record a fact, then write it here. An extension that states a fact never applies it itself, so what
-     * was recorded and what was written cannot differ.
+     * Write a fact here, and record it where facts are kept. An extension that states a fact never applies it
+     * itself, so what was recorded and what was written cannot differ.
      *
      * @internal The shape of a fact is still a draft.
      */
     public function state(Fact $fact): void
     {
-        $this->facts[] = $fact;
+        if ($this->facts !== null) {
+            $this->facts[] = $fact;
+        }
         $fact->applyTo($this);
     }
 
     /**
      * The facts stated so far, in the order they were stated: at equal rank the first one wins, so a replay
-     * onto an empty draft owes the same order.
+     * onto an empty draft owes the same order. Null where none are kept, which is not the same as none stated.
      *
      * @internal The shape of a fact is still a draft.
      *
-     * @return list<Fact>
+     * @return list<Fact>|null
      */
-    public function facts(): array
+    public function facts(): ?array
     {
         return $this->facts;
     }
@@ -506,11 +521,11 @@ final class OperationDraft
      *
      * @internal The shape of a fact is still a draft.
      *
-     * @return list<array<string, mixed>>
+     * @return list<array<string, mixed>>|null
      */
-    public function factData(): array
+    public function factData(): ?array
     {
-        return array_map(static fn (Fact $fact): array => $fact->toArray(), $this->facts);
+        return $this->facts === null ? null : array_map(static fn (Fact $fact): array => $fact->toArray(), $this->facts);
     }
 
     /**

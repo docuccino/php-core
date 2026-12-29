@@ -480,6 +480,10 @@ it('asks for a worker per eight cold operations, within the limit, and none belo
     'more than the limit allows' => [1000, 4, 4],
 ]);
 
+it('asks for a worker per operation where that is all one has to be worth', function (int $operations, int $expected): void {
+    expect((new BuildWorkers(static fn (): int => 3, minOperations: 1))->for($operations))->toBe($expected);
+})->with(['nothing cold' => [0, 1], 'one' => [1, 1], 'two' => [2, 2], 'more than the limit' => [7, 3]]);
+
 it('may fork only where the limit allows a second process', function (int $limit, bool $expected): void {
     expect((new BuildWorkers(static fn (): int => $limit))->mayFork())->toBe($expected);
 })->with([

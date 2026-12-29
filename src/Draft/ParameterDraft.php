@@ -40,6 +40,9 @@ final class ParameterDraft
      */
     private array $declaredExamples = [];
 
+    /** @var list<int> */
+    private array $uncheckedDefaults = [];
+
     private ?string $id = null;
 
     public function __construct(
@@ -104,6 +107,27 @@ final class ParameterDraft
     public function setDocuccinoFact(string $key, mixed $value): void
     {
         $this->facts[$key] = $value;
+    }
+
+    /**
+     * Say that the server uses this default without holding it to the limits of the type, so whoever knows the
+     * last of those limits has to.
+     *
+     * @internal Stated by a fact, whose shape is still a draft.
+     */
+    public function declareUncheckedDefault(int $default): void
+    {
+        $this->uncheckedDefaults[] = $default;
+    }
+
+    /**
+     * @internal
+     *
+     * @return list<int> every one declared, in order
+     */
+    public function uncheckedDefaults(): array
+    {
+        return $this->uncheckedDefaults;
     }
 
     /** The provenance producer of the currently-winning contribution for a field, or null if unset. */

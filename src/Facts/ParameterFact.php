@@ -88,6 +88,9 @@ final readonly class ParameterFact implements TypedFact
         if ($this->binding !== null) {
             $parameter->setDocuccinoFact('routeBinding', $this->binding);
         }
+        if ($this->defaultUnchecked && is_int($this->default)) {
+            $parameter->declareUncheckedDefault($this->default);
+        }
 
         $schema = $parameter->schema();
         if ($this->isDeclared()) {

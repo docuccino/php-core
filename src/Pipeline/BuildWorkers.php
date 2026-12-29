@@ -45,12 +45,14 @@ final class BuildWorkers implements TaskRunner
      * @param  (Closure(): void)|null  $inWorker  run in each worker once, before it does anything else
      * @param  (Closure(bool): void)|null  $holds  told true as one of {@see later()}'s answers is made in this
      *                                             process, and false as that answer is let go
+     * @param  int  $minOperations  {@see self::MIN_OPERATIONS}, or fewer where a small build has to fork
      */
     public function __construct(
         private readonly Closure $limit,
         private readonly ?Closure $beforeFork = null,
         private readonly ?Closure $inWorker = null,
         private readonly ?Closure $holds = null,
+        private readonly int $minOperations = self::MIN_OPERATIONS,
     ) {}
 
     /** Workers for nobody: every operation is built where the build runs. */
@@ -78,7 +80,7 @@ final class BuildWorkers implements TaskRunner
             return 1;
         }
 
-        return max(1, min($this->limit(), intdiv($operations, self::MIN_OPERATIONS)));
+        return max(1, min($this->limit(), intdiv($operations, $this->minOperations)));
     }
 
     /**

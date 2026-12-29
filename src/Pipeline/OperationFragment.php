@@ -6,6 +6,7 @@ namespace Docuccino\Core\Pipeline;
 
 use Docuccino\Core\Diagnostics\Diagnostic;
 use Docuccino\Core\Document\Operation;
+use Docuccino\Core\Draft\OperationDraft;
 use Docuccino\Core\Extensions\Context\RouteNotes;
 use Docuccino\Core\Extensions\Contracts\RouteNoteCollector;
 use Docuccino\Core\Extensions\Schema\ComponentNames;
@@ -28,9 +29,11 @@ use Docuccino\Core\Support\Hydrate;
  * document transformer publishes is the same warm as cold ({@see RouteNotes}).
  *
  * Its {@see $facts} are what the extensions stated while building it, in order, so whoever reads the facts of
- * a build is told the same whether an operation was built here, in a worker or on an earlier run. They are
- * kept as the data {@see Fact::toArray()} gives and never parsed, so no fact can make an entry unreadable:
- * an application may write what a bundle would refuse.
+ * a build is told the same whether an operation was built here, in a worker or on an earlier run. Null where
+ * none were kept: in most builds, which nobody asked for them ({@see OperationDraft::keepingFacts()}), and in
+ * any build for a webhook or a route that failed, neither of which states any. They are kept as the data
+ * {@see Fact::toArray()} gives and never parsed, so no fact can make an entry unreadable: an application may
+ * write what a bundle would refuse.
  *
  * What a fragment does NOT carry is an identity: the id tree is stamped on the way out
  * ({@see OperationIdentities}), so one stored entry serves every document whose shaping config
@@ -55,7 +58,7 @@ final readonly class OperationFragment
      * @param  array<string, string>  $componentSecuritySchemeBases  name → the name that scheme asked for
      * @param  array<string, array<string, list<string>>>  $notes  {@see RouteNotes} channel → key → values this route contributed to a document-level aggregate
      * @param  bool  $webhook  whether this operation is published under `webhooks` instead of `paths`, in which case {@see $path} is the webhook's name rather than a path template
-     * @param  list<array<string, mixed>>  $facts
+     * @param  list<array<string, mixed>>|null  $facts
      */
     public function __construct(
         public string $path,
@@ -73,7 +76,7 @@ final readonly class OperationFragment
         public array $componentSecuritySchemeBases = [],
         public array $notes = [],
         public bool $webhook = false,
-        public array $facts = [],
+        public ?array $facts = null,
     ) {}
 
     /**
@@ -125,7 +128,7 @@ final readonly class OperationFragment
             componentSecuritySchemeBases: ComponentNames::rekey($this->componentSecuritySchemeBases, $securitySchemes),
             notes: $this->notes,
             webhook: $this->webhook,
-            facts: array_map(static fn (array $fact): array => FactType::renamedIn(SecurityFact::renamedIn($fact, $securitySchemes), $schemas), $this->facts),
+            facts: $this->facts === null ? null : array_map(static fn (array $fact): array => FactType::renamedIn(SecurityFact::renamedIn($fact, $securitySchemes), $schemas), $this->facts),
         );
     }
 
@@ -176,7 +179,7 @@ final readonly class OperationFragment
             'componentSecuritySchemeBases' => $this->componentSecuritySchemeBases,
             'notes' => $this->notes,
             'webhook' => $this->webhook,
-            'facts' => $this->facts,
+            ...($this->facts === null ? [] : ['facts' => $this->facts]),
         ];
     }
 
@@ -207,7 +210,7 @@ final readonly class OperationFragment
                 $keys,
             )),
             webhook: ($data['webhook'] ?? null) === true,
-            facts: Hydrate::listOfMaps($data['facts'] ?? null) ?? [],
+            facts: Hydrate::listOfMaps($data['facts'] ?? null),
         );
     }
 }

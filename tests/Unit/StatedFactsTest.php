@@ -35,7 +35,7 @@ $said = static fn (string $description, Contribution $by, string $name = 'token'
 
 /** @param  list<Fact>  $facts */
 $stated = static function (array $facts): OperationDraft {
-    $operation = new OperationDraft;
+    $operation = OperationDraft::keepingFacts();
     foreach ($facts as $fact) {
         $operation->state($fact);
     }
@@ -70,6 +70,44 @@ it('forgets what was stated about a parameter that is taken away, and nothing el
     $operation->state($again);
     expect($operation->facts())->toBe([$kept, $again]);
 });
+
+/** Whoever learns the last limit asks the parameter, since a build may keep no facts to ask. */
+it('leaves a default the server does not check on its parameter, for as long as that is there', function () use ($stated): void {
+    $size = static fn (mixed $default, bool $unchecked): ParameterFact => new ParameterFact('query', 'size', ['type' => 'integer'], false, Contribution::integration('pages'), default: $default, defaultUnchecked: $unchecked);
+    $operation = $stated([$size(50, true), $size(20, false), $size('all', true), $size(10, true)]);
+
+    expect($operation->parameter('query', 'size')->uncheckedDefaults())->toBe([50, 10]);
+
+    $operation->removeParameter('query', 'size');
+    expect($operation->parameter('query', 'size')->uncheckedDefaults())->toBe([]);
+});
+
+/** Most builds write no bundle, and are not to pay for one. */
+it('writes the same where nobody asked for the facts, and says it kept none', function () use ($said, $stated): void {
+    $facts = [$said('First.', Contribution::integration('links')), $said('Page.', Contribution::attribute(), 'page')];
+    $operation = new OperationDraft;
+    foreach ($facts as $fact) {
+        $operation->state($fact);
+    }
+    $operation->removeParameter('query', 'token');
+    $kept = $stated($facts);
+    $kept->removeParameter('query', 'token');
+
+    expect($operation->freeze()->toArray())->toBe($kept->freeze()->toArray())
+        ->and($operation->facts())->toBeNull()
+        ->and($operation->factData())->toBeNull();
+});
+
+/** None stated and none kept are two answers, and a bundle may only be written from the first. */
+it('tells no facts from facts nobody kept, out of the cache and renamed too', function (?array $facts): void {
+    ($this->cache)()->put('key', new OperationFragment('/a', 'get', (new OperationDraft)->freeze(), 'GET /a', facts: $facts), []);
+    $read = ($this->cache)()->get('key');
+
+    expect($read?->facts)->toBe($facts)
+        ->and($read->withOperation($read->operation)->facts)->toBe($facts)
+        ->and($read->withRenamedComponents([], [], ['oauth' => 'oauth_2'])->facts)->toBe($facts)
+        ->and(array_key_exists('facts', $read->toArray()))->toBe($facts !== null);
+})->with(['none stated' => [[]], 'none kept' => [null]]);
 
 it('gives back from the cache every fact that went in', function () use ($stated): void {
     $facts = [
