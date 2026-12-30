@@ -20,6 +20,11 @@ it('reads every code a status argument states', function (?DType $status, ?array
 })->with([
     'one code' => [new LiteralT(201), [201]],
     'a choice of codes, ascending' => [UnionT::of([new LiteralT(503), new LiteralT(200)]), [200, 503]],
+    // Symfony throws on a status under 100 or over 599, so no response is ever sent with one.
+    'a code nothing can send' => [new LiteralT(0), null],
+    'one over the range' => [new LiteralT(600), null],
+    'the ends of the range' => [UnionT::of([new LiteralT(100), new LiteralT(599)]), [100, 599]],
+    'a code beside one nothing can send' => [UnionT::of([new LiteralT(200), new LiteralT(1000)]), [200]],
     'a general int' => [ScalarT::int(), null],
     'a code or something else' => [UnionT::of([new LiteralT(200), ScalarT::int()]), null],
     'a string that looks like a code' => [new LiteralT('200'), null],
