@@ -344,8 +344,8 @@ final class ComponentRegistry
 
     /**
      * Replace a registered schema's body, but only where the name still holds the identity the caller
-     * expects. The pipeline uses it to re-file a warm cache hit's bodies once it knows which of the
-     * names it recorded moved; nothing else should need it.
+     * expects. For a caller that learns what a body refers to only once every schema has its slot; nothing
+     * else should need it.
      *
      * @param  array<string, mixed>  $schema
      */
