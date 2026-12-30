@@ -218,5 +218,5 @@ it('keeps everything it says when it is given another schema', function (): void
         expect($fact->{$parameter->getName()})->not->toBe($parameter->isDefaultValueAvailable() ? $parameter->getDefaultValue() : null, $parameter->getName());
     }
 
-    expect(get_object_vars($fact->withSchema(['type' => 'integer'])))->toBe([...get_object_vars($fact), 'schema' => ['type' => 'integer']]);
+    expect(get_object_vars($fact->withSchemas(['' => ['type' => 'integer']])))->toBe([...get_object_vars($fact), 'schema' => ['type' => 'integer']]);
 });

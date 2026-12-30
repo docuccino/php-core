@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Docuccino\Core\Facts;
 
+use Docuccino\Core\Extensions\Schema\ComponentNames;
 use Docuccino\Core\Patch\Contribution;
 use stdClass;
 
@@ -38,6 +39,9 @@ final class FactReader
             OperationFact::KIND => OperationFactReader::read($fact, $at, $reader),
             SecurityFact::KIND => SecurityFactReader::read($fact, $at, $reader),
             AuthorizationFact::KIND => AuthorizationFactReader::read($fact, $at, $reader),
+            ResponseFact::KIND, ResponseFact::ERROR => ResponseFactReader::read($fact, $at, $reader),
+            ResponseExamplesFact::KIND => ResponseFactReader::examples($fact, $at, $reader),
+            SettledStatusFact::KIND => ResponseFactReader::settled($fact, $at, $reader),
             default => self::unread($kind, $at, $reader),
         };
     }
@@ -81,6 +85,20 @@ final class FactReader
             ...($by->confidence === null ? [] : ['confidence' => $by->confidence]),
             ...($by->source === null ? [] : ['source' => $by->source->toArray()]),
         ];
+    }
+
+    /**
+     * A fact as data with each component it names renamed, whatever kind of fact it is.
+     *
+     * @param  array<string, mixed>  $fact
+     * @param  array<string, string>  $schemas  as {@see ComponentNames::rename()} takes them, and the others alike
+     * @param  array<string, string>  $responses
+     * @param  array<string, string>  $securitySchemes
+     * @return array<string, mixed>
+     */
+    public static function renamedIn(array $fact, array $schemas, array $responses, array $securitySchemes): array
+    {
+        return ResponseFact::renamedIn(FactType::renamedIn(SecurityFact::renamedIn($fact, $securitySchemes), $schemas), $schemas, $responses);
     }
 
     private static function unread(string $kind, string $at, ValueReader $reader): null

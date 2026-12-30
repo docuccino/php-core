@@ -32,10 +32,10 @@ final class FactType
     private const array NUMBERS = ['minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'multipleOf'];
 
     /**
-     * A schema as the members of a fact: a `type` and its `constraints`, or a `schema`.
+     * A schema as the members of a fact: a `type` and any `constraints`, or a `schema`.
      *
      * @param  array<string, mixed>  $schema
-     * @return array{type?: array<string, mixed>, constraints: list<array<string, mixed>>, schema?: array<string, mixed>|stdClass}
+     * @return array{type?: array<string, mixed>, constraints?: list<array<string, mixed>>, schema?: array<string, mixed>|stdClass}
      */
     public static function toArray(array $schema): array
     {
@@ -49,36 +49,47 @@ final class FactType
                 $read = $read === null ? null : self::constrained($read, $constraint, '', $reader);
             }
             if ($read !== null && $reader->problems() === [] && self::same($read, $schema)) {
-                return ['type' => $kind, 'constraints' => $constraints];
+                return $constraints === [] ? ['type' => $kind] : ['type' => $kind, 'constraints' => $constraints];
             }
         }
 
-        return [...self::spelledOut($schema), 'constraints' => []];
-    }
-
-    /**
-     * A schema as the members of a fact that has no `constraints` beside its type.
-     *
-     * @param  array<string, mixed>  $schema
-     * @return array{type?: array<string, mixed>, schema?: array<string, mixed>|stdClass}
-     */
-    public static function whole(array $schema): array
-    {
-        ['constraints' => $constraints] = $said = self::toArray($schema);
-        unset($said['constraints']);
-
-        return $constraints === [] ? $said : self::spelledOut($schema);
-    }
-
-    /**
-     * @param  array<string, mixed>  $schema
-     * @return array{schema: array<string, mixed>|stdClass}
-     */
-    private static function spelledOut(array $schema): array
-    {
-        $sent = LiteralObjects::spelled($schema, sent: true);
+        $sent = LiteralObjects::sent($schema);
 
         return ['schema' => $sent === [] ? new stdClass : $sent];
+    }
+
+    /**
+     * The schema that the members of a fact state, or null where they state none or it cannot be read.
+     *
+     * @param  array<array-key, mixed>  $fact
+     * @return array<string, mixed>|null
+     */
+    public static function stated(array $fact, string $at, ValueReader $reader): ?array
+    {
+        if (! array_key_exists('type', $fact)) {
+            return array_key_exists('schema', $fact) ? TypeReader::literal($fact['schema'], $at.'.schema', $reader) : null;
+        }
+        if (array_key_exists('schema', $fact)) {
+            $reader->report($at, 'has a `type` and a `schema`, which may say two things');
+
+            return null;
+        }
+
+        // What is not read of a type may be that it takes more, such as null.
+        $problems = count($reader->problems());
+        $schema = self::read($fact['type'], $at.'.type', $reader);
+        if ($schema === null || count($reader->problems()) > $problems) {
+            return null;
+        }
+
+        // One left out only means the document says less.
+        foreach (array_key_exists('constraints', $fact) ? $reader->list($fact['constraints'], $at.'.constraints') : [] as $index => $sent) {
+            $where = "{$at}.constraints[{$index}]";
+            $constraint = $reader->object($sent, $where);
+            $schema = $constraint === null ? $schema : self::constrained($schema, $constraint, $where, $reader);
+        }
+
+        return $schema;
     }
 
     /**
@@ -157,17 +168,19 @@ final class FactType
         $scalar = array_search($type, self::SCALARS, true);
 
         if (is_array($type) && count($type) === 2 && ($type[1] ?? null) === 'null') {
-            return self::union([[...$schema, 'type' => $type[0]], ['type' => 'null']]);
+            return self::among('union', [[...$schema, 'type' => $type[0]], ['type' => 'null']]);
         }
 
         return match (true) {
             is_string($schema['$ref'] ?? null) => ['kind' => 'ref', 'type' => Pointer::unescape(substr($schema['$ref'], strlen(TypeReferences::to(''))))],
-            is_array($schema['anyOf'] ?? null) => self::union($schema['anyOf']),
+            is_array($schema['anyOf'] ?? null) => self::among('union', $schema['anyOf']),
+            is_array($schema['allOf'] ?? null) => self::among('intersection', $schema['allOf']),
             $type === 'null' => ['kind' => 'null'],
             array_key_exists('const', $schema) => ['kind' => 'literal', 'value' => $schema['const']],
             $scalar !== false => ['kind' => 'scalar', 'scalar' => $scalar, ...(isset($schema['format']) ? ['format' => $schema['format']] : [])],
             $type === 'array' => self::listOf($schema['items'] ?? null),
-            $type === 'object' => self::mapOf($schema['additionalProperties'] ?? null),
+            $type === 'object' && isset($schema['additionalProperties']) => self::mapOf($schema['additionalProperties']),
+            $type === 'object' => self::object($schema),
             default => null,
         };
     }
@@ -176,11 +189,36 @@ final class FactType
      * @param  array<array-key, mixed>  $schemas
      * @return array<string, mixed>|null
      */
-    private static function union(array $schemas): ?array
+    private static function among(string $kind, array $schemas): ?array
     {
         $members = array_map(self::nested(...), array_values($schemas));
 
-        return in_array(null, $members, true) ? null : ['kind' => 'union', 'members' => $members];
+        return in_array(null, $members, true) ? null : ['kind' => $kind, 'members' => $members];
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $schema
+     * @return array<string, mixed>|null
+     */
+    private static function object(array $schema): ?array
+    {
+        $required = is_array($schema['required'] ?? null) ? $schema['required'] : [];
+        $fields = [];
+        foreach (is_array($schema['properties'] ?? null) ? $schema['properties'] : [] as $name => $property) {
+            $type = is_array($property) ? self::kind(array_diff_key($property, ['description' => true])) : null;
+            if (! is_array($property) || $type === null) {
+                return null;
+            }
+
+            $fields[] = [
+                'name' => (string) $name,
+                'type' => $type,
+                'presence' => in_array((string) $name, $required, true) ? 'required' : 'optional',
+                ...(isset($property['description']) ? ['description' => $property['description']] : []),
+            ];
+        }
+
+        return ['kind' => 'object', 'fields' => $fields];
     }
 
     /** @return array<string, mixed>|null */
@@ -218,7 +256,7 @@ final class FactType
     public static function read(mixed $value, string $at, ValueReader $reader, int $levels = TypeReader::MAX_NESTING): ?array
     {
         $type = $reader->object($value, $at);
-        $kind = $type === null ? null : $reader->oneOf($type, 'kind', ['scalar', 'literal', 'null', 'list', 'map', 'union', 'ref', 'unknown'], $at);
+        $kind = $type === null ? null : $reader->oneOf($type, 'kind', ['scalar', 'literal', 'null', 'list', 'map', 'union', 'intersection', 'object', 'ref', 'unknown'], $at);
         if ($type === null || $kind === null) {
             return null;
         }
@@ -235,7 +273,8 @@ final class FactType
             'null' => [],
             'list' => ['items', 'itemConstraints'],
             'map' => ['key', 'value'],
-            'union' => ['members'],
+            'union', 'intersection' => ['members'],
+            'object' => ['fields'],
             'ref' => ['type'],
             'unknown' => ['reason'],
         }], $at);
@@ -249,7 +288,8 @@ final class FactType
             'map' => self::keyed($inner($type['key'] ?? null, $at.'.key'), $at.'.key', $reader)
                 ? self::holding($inner($type['value'] ?? null, $at.'.value'), 'object', 'additionalProperties')
                 : null,
-            'union' => self::either($reader->items($type['members'] ?? null, $at.'.members', $inner), $at.'.members', $reader),
+            'union', 'intersection' => self::combined($kind, $reader->items($type['members'] ?? null, $at.'.members', $inner), $at.'.members', $reader),
+            'object' => self::fields($type['fields'] ?? null, $at.'.fields', $reader, $inner),
             'ref' => self::reference($type, $at, $reader),
             'unknown' => [],
         };
@@ -332,13 +372,17 @@ final class FactType
      * @param  list<array<string, mixed>>|null  $members
      * @return array<string, mixed>|null
      */
-    private static function either(?array $members, string $at, ValueReader $reader): ?array
+    private static function combined(string $kind, ?array $members, string $at, ValueReader $reader): ?array
     {
         if ($members === []) {
-            $reader->report($at, 'is empty, and a union of nothing accepts nothing');
+            $reader->report($at, 'is empty, so it says nothing of what is accepted');
         }
         if ($members === null || $members === []) {
             return null;
+        }
+
+        if ($kind === 'intersection') {
+            return ['allOf' => $members];
         }
 
         // One type that may also be null is spelled in its own `type`. A `const` there would still refuse null.
@@ -349,6 +393,49 @@ final class FactType
         }
 
         return ['anyOf' => $members];
+    }
+
+    /**
+     * @param  callable(mixed, string): (array<string, mixed>|null)  $inner
+     * @return array<string, mixed>|null
+     */
+    private static function fields(mixed $value, string $at, ValueReader $reader, callable $inner): ?array
+    {
+        $required = [];
+        $properties = [];
+        $read = $reader->items($value, $at, static function (mixed $sent, string $at) use ($reader, $inner, &$required, &$properties): ?true {
+            $field = $reader->object($sent, $at);
+            // A member that is not read may say the field takes more, as `nullable` would.
+            if ($field === null || ! $reader->reportUnread($field, ['name', 'type', 'presence', 'description', 'source'], $at)) {
+                return null;
+            }
+
+            $name = $reader->text($field, 'name', $at);
+            $type = $inner($field['type'] ?? null, $at.'.type');
+            $presence = $reader->oneOf($field, 'presence', ['required', 'optional', 'unknown'], $at);
+            if ($name === null || $type === null || $presence === null) {
+                return null;
+            }
+            if (isset($properties[$name])) {
+                $reader->report($at.'.name', 'is the name of a second field');
+
+                return null;
+            }
+
+            $description = $reader->optionalProse($field, 'description', $at);
+            $properties[$name] = [...$type, ...($description === null ? [] : ['description' => $description])];
+            if ($presence === 'required') {
+                $required[] = $name;
+            }
+
+            return true;
+        });
+
+        return $read === null ? null : [
+            'type' => 'object',
+            ...($properties === [] ? [] : ['properties' => $properties]),
+            ...($required === [] ? [] : ['required' => $required]),
+        ];
     }
 
     /**
@@ -511,12 +598,17 @@ final class FactType
             return $key === null ? $type : [...$type, 'type' => Pointer::unescape($key)];
         }
         // `value` is data in a literal and a type in a map.
-        foreach (['list' => ['items'], 'map' => ['value'], 'union' => ['members']][is_string($kind) ? $kind : ''] ?? [] as $member) {
-            if (is_array($type[$member] ?? null)) {
-                $type[$member] = $member === 'members'
-                    ? array_map(static fn (mixed $each): mixed => is_array($each) ? self::renamed($each, $renames) : $each, $type[$member])
-                    : self::renamed($type[$member], $renames);
-            }
+        $each = static fn (mixed $inner): mixed => is_array($inner) ? self::renamed($inner, $renames) : $inner;
+        $inField = static fn (mixed $field): mixed => is_array($field) && isset($field['type']) ? [...$field, 'type' => $each($field['type'])] : $field;
+        [$member, $rename] = match ($kind) {
+            'list' => ['items', $each],
+            'map' => ['value', $each],
+            'union', 'intersection' => ['members', static fn (mixed $members): mixed => is_array($members) ? array_map($each, $members) : $members],
+            'object' => ['fields', static fn (mixed $fields): mixed => is_array($fields) ? array_map($inField, $fields) : $fields],
+            default => [null, $each],
+        };
+        if ($member !== null && isset($type[$member])) {
+            $type[$member] = $rename($type[$member]);
         }
 
         return $type;

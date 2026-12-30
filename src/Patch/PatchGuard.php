@@ -135,6 +135,27 @@ final class PatchGuard
         return $out;
     }
 
+    /**
+     * The same with the fields that follow one another from one contribution together, in the order they were
+     * first written.
+     *
+     * @return list<array{by: Contribution, fields: array<string, mixed>}>
+     */
+    public function contributionsTogether(): array
+    {
+        $together = [];
+        foreach ($this->contributions() as $field => ['value' => $value, 'by' => $by]) {
+            $last = array_key_last($together);
+            if ($last !== null && $together[$last]['by']->equals($by)) {
+                $together[$last]['fields'][$field] = $value;
+            } else {
+                $together[] = ['by' => $by, 'fields' => [$field => $value]];
+            }
+        }
+
+        return $together;
+    }
+
     /** The `producer` of the currently-winning contribution for a field, null if unset. */
     public function producerFor(string $field): ?string
     {

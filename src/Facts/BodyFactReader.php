@@ -17,23 +17,17 @@ final class BodyFactReader
     /** @param  array<array-key, mixed>  $fact */
     public static function read(array $fact, string $at, ValueReader $reader): ?BodyFact
     {
-        $reader->reportUnread($fact, [...FactReader::MEMBERS, 'type', 'schema', 'mediaTypes', 'presence'], $at);
-
-        $literal = array_key_exists('schema', $fact);
-        if ($literal && array_key_exists('type', $fact)) {
-            $reader->report($at, 'has a `type` and a `schema`, which may say two things');
-
-            return null;
-        }
+        $reader->reportUnread($fact, [...FactReader::MEMBERS, 'type', 'constraints', 'schema', 'mediaTypes', 'presence'], $at);
 
         $affects = $reader->oneOf($fact, 'affects', ['body'], $at);
-        $schema = $literal
-            ? TypeReader::literal($fact['schema'], $at.'.schema', $reader)
-            : FactType::read($fact['type'] ?? null, $at.'.type', $reader);
+        $schema = FactType::stated($fact, $at, $reader);
         $mediaTypes = $reader->items($fact['mediaTypes'] ?? null, $at.'.mediaTypes', static fn (mixed $sent, string $at): ?string => self::mediaType($sent, $at, $reader));
         $presence = array_key_exists('presence', $fact) ? $reader->oneOf($fact, 'presence', ['required', 'optional'], $at) : 'required';
         $by = $reader->contribution($fact, $at);
 
+        if (! array_key_exists('type', $fact) && ! array_key_exists('schema', $fact)) {
+            $reader->report($at, 'has no `type` and no `schema`');
+        }
         if ($mediaTypes === []) {
             $reader->report($at.'.mediaTypes', 'names none, and a body is sent as something');
         }

@@ -27,7 +27,7 @@ $read = static function (array $members): ?array {
 it('says a schema in neutral words', function (array $schema, array $type, array $constraints = []) use ($read): void {
     $said = FactType::toArray($schema);
 
-    expect($said)->toBe(['type' => $type, 'constraints' => $constraints])
+    expect($said)->toBe(['type' => $type, ...($constraints === [] ? [] : ['constraints' => $constraints])])
         ->and($read($said))->toBe($schema);
 })->with(static function (): iterable {
     $scalar = static fn (string $scalar): array => ['kind' => 'scalar', 'scalar' => $scalar];
@@ -53,6 +53,20 @@ it('says a schema in neutral words', function (array $schema, array $type, array
     yield 'a type or null' => [['anyOf' => [$ref, ['type' => 'null']]], ['kind' => 'union', 'members' => [['kind' => 'ref', 'type' => 'a/b'], ['kind' => 'null']]]];
     yield 'text or null' => [['type' => ['string', 'null'], 'format' => 'uuid'], ['kind' => 'union', 'members' => [[...$scalar('string'), 'format' => 'uuid'], ['kind' => 'null']]]];
     yield 'a list or null' => [['type' => ['array', 'null'], 'items' => ['type' => 'integer']], ['kind' => 'union', 'members' => [['kind' => 'list', 'items' => $scalar('int')], ['kind' => 'null']]]];
+
+    yield 'both of two' => [['allOf' => [$ref, ['type' => 'object']]], ['kind' => 'intersection', 'members' => [['kind' => 'ref', 'type' => 'a/b'], ['kind' => 'object', 'fields' => []]]]];
+    yield 'an object' => [['type' => 'object'], ['kind' => 'object', 'fields' => []]];
+    yield 'an object with fields' => [
+        ['type' => 'object', 'properties' => ['a' => ['type' => 'string', 'description' => 'One.'], '0' => $ref, 'c' => []], 'required' => ['a', 'c']],
+        ['kind' => 'object', 'fields' => [
+            ['name' => 'a', 'type' => $scalar('string'), 'presence' => 'required', 'description' => 'One.'],
+            ['name' => '0', 'type' => ['kind' => 'ref', 'type' => 'a/b'], 'presence' => 'optional'],
+            ['name' => 'c', 'type' => ['kind' => 'unknown', 'reason' => 'Nothing is known of its shape.'], 'presence' => 'required'],
+        ]],
+    ];
+
+    yield 'fields or null' => [['type' => ['object', 'null'], 'properties' => ['a' => ['type' => 'null']]], ['kind' => 'union', 'members' => [['kind' => 'object', 'fields' => [['name' => 'a', 'type' => ['kind' => 'null'], 'presence' => 'optional']]], ['kind' => 'null']]]];
+    yield 'one value or null' => [['anyOf' => [['type' => 'string', 'const' => 'a'], ['type' => 'null']]], ['kind' => 'union', 'members' => [['kind' => 'literal', 'value' => 'a'], ['kind' => 'null']]]];
 
     foreach (['minLength' => 0, 'maxLength' => 5, 'pattern' => '^[a-z]+$'] as $keyword => $value) {
         yield $keyword => [['type' => 'string', $keyword => $value], $scalar('string'), [['is' => $keyword, 'value' => $value]]];
@@ -98,8 +112,12 @@ it('sends whole what the words would publish differently', function (array $sche
     'a description' => [['type' => 'string', 'description' => 'A.']],
     'a member beside a reference' => [['$ref' => '#/components/schemas/a', 'description' => 'A.']],
     'one or the other, not both' => [['oneOf' => [['type' => 'string'], ['type' => 'null']]]],
-    'members by name' => [['type' => 'object', 'properties' => ['a' => ['type' => 'string']]]],
     'a limit inside a map' => [['type' => 'object', 'additionalProperties' => ['type' => 'string', 'enum' => ['a']]]],
+    'an object that needs a field it does not describe' => [['type' => 'object', 'properties' => ['a' => []], 'required' => ['b']]],
+    'fields needed in another order' => [['type' => 'object', 'properties' => ['a' => [], 'b' => []], 'required' => ['b', 'a']]],
+    'a limit on a field' => [['type' => 'object', 'properties' => ['a' => ['type' => 'string', 'enum' => ['a']]]]],
+    'a closed object' => [['type' => 'object', 'additionalProperties' => false]],
+    'fields and any others' => [['type' => 'object', 'properties' => ['a' => []], 'additionalProperties' => ['type' => 'string']]],
     'a list of nothing said' => [['type' => 'array']],
     'null first' => [['type' => ['null', 'string']]],
     'a type or null, spelled the long way' => [['anyOf' => [['type' => 'string'], ['type' => 'null']]]],
@@ -124,7 +142,12 @@ it('leaves out what it cannot read of the values in a list, and says so', functi
 it('reads no part of a type it cannot read whole', function (array $type) use ($read): void {
     expect($read(['type' => $type]))->toBeNull();
 })->with([
-    'a union with a member of no known kind' => [['kind' => 'union', 'members' => [['kind' => 'null'], ['kind' => 'object', 'fields' => []]]]],
+    'a union with a member of no known kind' => [['kind' => 'union', 'members' => [['kind' => 'null'], ['kind' => 'tuple']]]],
+    'an intersection of nothing' => [['kind' => 'intersection', 'members' => []]],
+    'an object that does not say its fields' => [['kind' => 'object']],
+    'a field with a member nobody reads' => [['kind' => 'object', 'fields' => [['name' => 'a', 'type' => ['kind' => 'null'], 'presence' => 'required', 'nullable' => true]]]],
+    'a field that does not say whether it is there' => [['kind' => 'object', 'fields' => [['name' => 'a', 'type' => ['kind' => 'null']]]]],
+    'one field twice' => [['kind' => 'object', 'fields' => [['name' => 'a', 'type' => ['kind' => 'null'], 'presence' => 'required'], ['name' => 'a', 'type' => ['kind' => 'null'], 'presence' => 'required']]]],
     'a union of nothing' => [['kind' => 'union', 'members' => []]],
     'a list that does not say of what' => [['kind' => 'list']],
     'a map by number' => [['kind' => 'map', 'key' => ['kind' => 'scalar', 'scalar' => 'int'], 'value' => ['kind' => 'null']]],
@@ -147,6 +170,10 @@ it('renames the types a fact names, and nothing that only looks like one', funct
     yield 'one in a list, a map and a union' => [
         ['type' => ['kind' => 'union', 'members' => [['kind' => 'list', 'items' => $ref('a')], ['kind' => 'map', 'key' => ['kind' => 'scalar', 'scalar' => 'string'], 'value' => $ref('a')]]]],
         ['type' => ['kind' => 'union', 'members' => [['kind' => 'list', 'items' => $ref('b')], ['kind' => 'map', 'key' => ['kind' => 'scalar', 'scalar' => 'string'], 'value' => $ref('b')]]]],
+    ];
+    yield 'one in a field, and in both of two' => [
+        ['type' => ['kind' => 'object', 'fields' => [['name' => 'a', 'type' => ['kind' => 'intersection', 'members' => [$ref('a'), $ref('x/y')]], 'presence' => 'required']]]],
+        ['type' => ['kind' => 'object', 'fields' => [['name' => 'a', 'type' => ['kind' => 'intersection', 'members' => [$ref('b'), $ref('z')]], 'presence' => 'required']]]],
     ];
     yield 'a value' => [['type' => ['kind' => 'literal', 'value' => 'a']], []];
     yield 'a literal' => [['schema' => ['items' => ['$ref' => '#/components/schemas/a'], 'example' => ['$ref' => '#/components/schemas/a']]], ['schema' => ['items' => ['$ref' => '#/components/schemas/b'], 'example' => ['$ref' => '#/components/schemas/a']]]];

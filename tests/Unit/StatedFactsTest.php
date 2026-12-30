@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Docuccino\Core\Draft\OperationDraft;
+use Docuccino\Core\Draft\ResponseDraft;
 use Docuccino\Core\Extensions\Context\RepresentationPolicy;
 use Docuccino\Core\Extensions\Validation\DeepObjectMembers;
 use Docuccino\Core\Facts\AuthorizationFact;
@@ -11,13 +12,17 @@ use Docuccino\Core\Facts\Fact;
 use Docuccino\Core\Facts\FactReader;
 use Docuccino\Core\Facts\OperationFact;
 use Docuccino\Core\Facts\ParameterFact;
+use Docuccino\Core\Facts\ResponseExamplesFact;
+use Docuccino\Core\Facts\ResponseFact;
 use Docuccino\Core\Facts\SecurityFact;
+use Docuccino\Core\Facts\SettledStatusFact;
 use Docuccino\Core\Facts\TypedFact;
 use Docuccino\Core\Facts\ValueReader;
 use Docuccino\Core\Patch\Contribution;
 use Docuccino\Core\Pipeline\FragmentCache;
 use Docuccino\Core\Pipeline\OperationFragment;
 use Docuccino\Core\Provenance\Source;
+use Docuccino\Core\Support\JsonValue;
 use PhpParser\Node;
 use PhpParser\NodeFinder;
 use PhpParser\ParserFactory;
@@ -111,6 +116,189 @@ it('tells no facts from facts nobody kept, out of the cache and renamed too', fu
         ->and($read->withRenamedComponents([], [], ['oauth' => 'oauth_2'])->facts)->toBe($facts)
         ->and(array_key_exists('facts', $read->toArray()))->toBe($facts !== null);
 })->with(['none stated' => [[]], 'none kept' => [null]]);
+/** What the draft publishes, and what a draft that is only told its facts publishes. */
+$replays = static function (OperationDraft $operation) use ($stated): void {
+    expect($stated($operation->facts())->freeze()->toArray())->toBe($operation->freeze()->toArray());
+};
+
+$answers = static fn (string $status, Contribution $by, ?bool $read = null): ResponseFact => new ResponseFact($status, $by, description: "At {$status}.", statusRead: $read, mediaType: 'application/json', schema: ['type' => 'string']);
+
+it('forgets what was stated about a response that is taken away, and nothing else', function () use ($answers, $stated, $replays): void {
+    $by = Contribution::inference();
+    $kept = $answers('404', $by);
+    $operation = $stated([$answers('200', $by), $kept, $answers('200', Contribution::attribute())]);
+    $operation->removeResponse('200');
+
+    expect($operation->facts())->toBe([$kept])->and($operation->responseStatuses())->toBe(['404']);
+    $replays($operation);
+});
+
+/** The status and the body move to the declared one, so a replay that kept the stand-in would publish both. */
+it('retires a stand-in again when its facts are replayed', function (string $standIn, array $declared, array $removed) use ($answers, $stated, $replays): void {
+    $operation = $stated([$answers($standIn, Contribution::inference(), read: false)]);
+    foreach ($declared as $status) {
+        $operation->supersedeStatusRange($status, Contribution::attribute());
+        $operation->supersedeUnreadStatus($status, Contribution::attribute());
+    }
+
+    expect($operation->responseStatuses())->toBe($declared)
+        ->and($operation->responseAt($declared[0])?->body('application/json')['type'] ?? null)->toBe('string');
+    $replays($operation);
+
+    foreach ($removed as $status) {
+        $operation->removeResponse($status);
+        $replays($operation);
+    }
+    expect($operation->responseStatuses())->toBe(array_values(array_diff($declared, $removed)));
+})->with([
+    'a redirect range' => ['3XX', ['301'], []],
+    'a redirect range, whose status then goes' => ['3XX', ['301'], ['301']],
+    'an unread status, by two' => ['default', ['200', '201'], []],
+    'an unread status, the first of which goes' => ['default', ['200', '201'], ['200']],
+    'an unread status, the last of which goes' => ['default', ['200', '201'], ['201']],
+    'an unread status, all of which go' => ['default', ['201', '302'], ['302', '201']],
+]);
+
+/** What the stand-in found is for every status it could have been, so one more declared later has it too. */
+it('gives a status declared after another was taken away what the stand-in found', function () use ($answers, $stated, $replays): void {
+    $operation = $stated([$answers('default', Contribution::inference(), read: false)]);
+    $operation->supersedeUnreadStatus('302', Contribution::attribute());
+    $operation->removeResponse('302');
+    $operation->supersedeUnreadStatus('201', Contribution::attribute());
+
+    expect($operation->responseStatuses())->toBe(['201'])
+        ->and($operation->responseAt('201')?->hasContent('application/json'))->toBeTrue();
+    $replays($operation);
+});
+
+it('answers with a response built on its own as with one built in place', function () use ($stated): void {
+    $by = Contribution::integration('links');
+    $build = static function (ResponseDraft $response) use ($by): void {
+        $response->recordStatusPlacement(false);
+        $response->claimComponentName('Missing', $by, isStatusDefault: true, description: 'It is gone.');
+        $response->setDescription('Gone.', Contribution::fallback());
+        $response->set('headers', ['X-A' => ['schema' => ['type' => 'string']]], $by);
+        $response->supersedeMediaRange('text/csv', $by);
+        $response->content('text/csv');
+        $response->content('application/json')->declareShape(['type' => 'object'], $by);
+        $response->describeReferencedSchema('application/json', 'A post.');
+        $response->describeReferencedSchema('application/json', 'An article.');
+        $response->setExample('application/json', ['a' => 1], ['a']);
+        $response->setExample('text/csv', null);
+        $response->illustrateExamples('application/json', ['One' => ['value' => 'a']]);
+        $response->declareExamples('application/json', ['Two' => ['value' => []]]);
+    };
+    // What it is answered over: a range it names, and a body it states whole.
+    $standing = [
+        new ResponseFact('404', Contribution::inference(), description: 'Was here.', mediaType: '*/*', schema: ['type' => 'string']),
+        new ResponseFact('404', Contribution::inference(), mediaType: 'application/json', schema: ['type' => 'array', 'items' => ['type' => 'string']]),
+    ];
+    [$inPlace, $answered] = [$stated($standing), $stated($standing)];
+    $build($inPlace->response('404'));
+    $answered->answer('404', $build);
+
+    expect($answered->freeze()->toArray())->toBe($inPlace->freeze()->toArray())
+        ->and($stated($answered->facts())->freeze()->toArray())->toBe($inPlace->freeze()->toArray());
+});
+
+it('refuses to state a response with something no fact carries', function (Closure $write) use ($stated): void {
+    expect(fn () => $stated([])->answer('200', static fn (ResponseDraft $response) => $write($response, Contribution::inference())))->toThrow(LogicException::class);
+})->with([
+    'a field nobody knows' => [static fn (ResponseDraft $response, Contribution $by) => $response->set('links', [], $by)],
+    'a property built alone' => [static fn (ResponseDraft $response, Contribution $by) => $response->content('application/json')->property('a')->set('type', 'string', $by)],
+]);
+
+/** What the stand-in found is about the one status it stood for, and its words are not. */
+it('settles a stand-in before the status an author named is answered', function (string $standIn, string $status, string $phrase) use ($answers, $stated, $replays): void {
+    $operation = $stated([$answers($standIn, Contribution::fallback(), read: false)]);
+    $found = null;
+    $operation->answer($status, static function () use ($operation, $status, &$found): void {
+        $found = $operation->responseAt($status)?->body('application/json')['type'] ?? null;
+    }, declaredBy: Contribution::attribute());
+
+    expect($found)->toBe('string')
+        ->and($operation->responseStatuses())->toBe([$status])
+        ->and($operation->responseAt($status)?->resolvedField('description'))->toBe($phrase);
+    $replays($operation);
+})->with([
+    'a redirect range' => ['3XX', '301', 'Moved Permanently'],
+    'an unread status' => ['default', '202', 'Accepted'],
+]);
+
+it('settles nothing for a status that was only found', function () use ($answers, $stated): void {
+    $operation = $stated([$answers('3XX', Contribution::inference(), read: false)]);
+    $operation->answer('301', static fn (ResponseDraft $response) => $response->setDescription('There.', Contribution::inference()));
+
+    expect($operation->responseStatuses())->toBe(['301', '3XX']);
+});
+
+it('answers what is at a status, and nothing where nothing is, without making one', function () use ($answers, $stated): void {
+    $operation = $stated([$answers('200', Contribution::inference())]);
+
+    expect($operation->responseAt('200')?->primaryMediaType())->toBe('application/json')
+        ->and($operation->responseAt('200')?->body('application/json')['type'] ?? null)->toBe('string')
+        ->and($operation->responseAt('200')?->body('text/csv'))->toBeNull()
+        ->and($operation->responseAt('200')?->hasContent('text/csv'))->toBeFalse()
+        ->and($operation->responseAt('404'))->toBeNull()
+        ->and($operation->responseStatuses())->toBe(['200']);
+});
+
+it('renames each type and shared response a fact names, built or read back', function () use ($stated): void {
+    $by = Contribution::integration('errors');
+    $ref = ['$ref' => '#/components/schemas/Post'];
+    $operation = $stated([
+        new ResponseFact('200', $by, headers: ['X-A' => ['schema' => $ref], 'X-B' => ['schema' => ['not' => $ref]], 'X-C' => ['schema' => $ref, 'style' => 'simple']], mediaType: 'application/json', schema: [
+            'type' => 'object',
+            'properties' => ['one' => $ref, 'many' => ['type' => 'array', 'items' => $ref], 'by' => ['type' => 'object', 'additionalProperties' => $ref], 'maybe' => ['anyOf' => [$ref, ['type' => 'null']]]],
+        ]),
+        new ResponseFact('201', $by, mediaType: 'application/json', schema: ['not' => ['anyOf' => [$ref, ['type' => 'object', 'minProperties' => 1]]], 'properties' => []]),
+        new ResponseExamplesFact('201', 'application/json', $by, ['example' => ['$ref' => '#/components/schemas/Post']]),
+        new ResponseFact('404', $by, reference: '#/components/responses/Gone'),
+    ]);
+    $built = new OperationFragment('/a', 'get', $operation->freeze(), 'GET /a', facts: $operation->factData());
+    ($this->cache)()->put('key', $built, []);
+
+    foreach ([$built, ($this->cache)()->get('key')] as $fragment) {
+        $renamed = $fragment?->withRenamedComponents(['Post' => 'Post_2'], ['Gone' => 'Gone_2']);
+        $reader = new ValueReader;
+        $sent = JsonValue::decode((string) json_encode($renamed?->facts));
+        $again = $stated(array_map(static fn (mixed $fact): Fact => FactReader::read($fact, 'fact', $reader) ?? throw new LogicException(implode($reader->problems())), $sent));
+
+        expect($reader->problems())->toBe([])
+            ->and($again->freeze()->toArray())->toBe($renamed->operation->toArray())
+            // The example is data, whatever it looks like.
+            ->and(substr_count((string) json_encode($sent), '"#/components/schemas/Post"') + substr_count((string) json_encode($sent), 'schemas\\/Post"'))->toBe(1);
+    }
+});
+
+/** A slot is named after a class or by an application, and a pointer spells some of those names another way. */
+it('renames a body, a header and a shared response whose names a pointer escapes', function (string $key, string $spelled) use ($stated): void {
+    $by = Contribution::integration('errors');
+    $ref = ['$ref' => '#/components/schemas/'.$spelled];
+    $operation = $stated([
+        new ResponseFact('200', $by, headers: ['X-A' => ['schema' => $ref]], mediaType: 'application/json', schema: $ref),
+        new ResponseFact('201', $by, mediaType: 'application/json', schema: ['type' => 'object', 'properties' => ['many' => ['type' => 'array', 'items' => $ref]], 'required' => ['many']]),
+        new ResponseFact('202', $by, mediaType: 'application/json', schema: ['not' => $ref]),
+        new ResponseFact('404', $by, reference: '#/components/responses/'.$spelled),
+    ]);
+    $facts = $operation->factData();
+
+    expect($facts[0]['type'] ?? null)->toBe(['kind' => 'ref', 'type' => $key])
+        ->and($facts[3]['sharedResponse'] ?? null)->toBe($key);
+
+    $renamed = (new OperationFragment('/a', 'get', $operation->freeze(), 'GET /a', facts: $facts))->withRenamedComponents([$spelled => 'Post'], [$spelled => 'Gone']);
+    $reader = new ValueReader;
+    $sent = JsonValue::decode((string) json_encode($renamed->facts));
+    $again = $stated(array_map(static fn (mixed $fact): Fact => FactReader::read($fact, 'fact', $reader) ?? throw new LogicException(implode($reader->problems())), $sent));
+
+    expect($reader->problems())->toBe([])
+        ->and($again->freeze()->toArray())->toBe($renamed->operation->toArray())
+        ->and(json_encode($renamed->facts, JSON_UNESCAPED_SLASHES))->not->toContain($key)->not->toContain($spelled);
+})->with([
+    'a slash' => ['Blog/Post', 'Blog~1Post'],
+    'a tilde' => ['Blog~Post', 'Blog~0Post'],
+    'both, in the order that reads as the other' => ['Blog~1Post', 'Blog~01Post'],
+]);
 
 it('gives back from the cache every fact that went in', function () use ($stated): void {
     $facts = [
@@ -223,7 +411,14 @@ it('has every kind of fact answer for what takes it away and what renames it', f
         ParameterFact::KIND => ['removers' => ['removeParameter'], 'naming' => array_map(static fn (array $schema): Fact => new ParameterFact('query', 'token', $schema, null, $by), [
             $a, ['type' => 'array', 'items' => $a], ['type' => 'object', 'additionalProperties' => ['anyOf' => [['type' => 'null'], $a]]], ['type' => 'object', 'not' => $a],
         ])],
+        ResponseExamplesFact::KIND => ['removers' => ['removeResponse'], 'naming' => []],
+        ResponseFact::KIND => ['removers' => ['removeResponse'], 'naming' => [
+            new ResponseFact('200', $by, mediaType: 'application/json', schema: ['type' => 'object', 'properties' => ['a' => $a]]),
+            new ResponseFact('200', $by, headers: ['X-Id' => ['schema' => $a], 'X-Raw' => ['content' => ['application/json' => ['schema' => ['not' => $a]]]]]),
+            new ResponseFact('404', $by, reference: '#/components/responses/A'),
+        ]],
         SecurityFact::KIND => ['removers' => [], 'naming' => [new SecurityFact([['A' => []]], $by)]],
+        SettledStatusFact::KIND => ['removers' => ['removeResponse'], 'naming' => []],
     ];
 
     $found = [];
@@ -240,7 +435,7 @@ it('has every kind of fact answer for what takes it away and what renames it', f
     foreach (array_merge(...array_column($kinds, 'naming')) as $fact) {
         $data = $fact->toArray();
         ($this->cache)()->put('key', new OperationFragment('/a', 'get', (new OperationDraft)->freeze(), 'GET /a', facts: [$data]), []);
-        $renamed = ($this->cache)()->get('key')?->withRenamedComponents(['A' => 'B'], [], ['A' => 'B'])->facts;
+        $renamed = ($this->cache)()->get('key')?->withRenamedComponents(['A' => 'B'], ['A' => 'B'], ['A' => 'B'])->facts;
 
         expect(json_encode($data))->toMatch('#"A"|/A"#')
             ->and(json_encode($renamed))->toBe(preg_replace('#(["/])A"#', '$1B"', (string) json_encode([$data])));
@@ -259,8 +454,8 @@ it('has every kind of fact answer for what takes it away and what renames it', f
 
     expect($drops)->toBe([
         'removeParameter' => true,
-        'removeResponse' => false,
-        'supersedeStatusRange' => false,
-        'supersedeUnreadStatus' => false,
+        'removeResponse' => true,
+        // Only a fact calls it, so it is replayed with the rest.
+        'settle' => false,
     ])->and(array_keys(array_filter($drops)))->toBe(array_values(array_unique(array_merge(...array_column($kinds, 'removers')))));
 });

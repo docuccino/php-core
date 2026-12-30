@@ -10,6 +10,7 @@ use Docuccino\Core\Extensions\Context\RepresentationPolicy;
 use Docuccino\Core\Support\BoundedNumber;
 use Docuccino\Core\Support\FormatSamples;
 use Opis\JsonSchema\Errors\ValidationError;
+use Opis\JsonSchema\Exceptions\SchemaException;
 use Opis\JsonSchema\Validator as OpisValidator;
 
 /**
@@ -277,7 +278,11 @@ final class FieldExample
             return 'the recovered rules could not be expressed as a schema';
         }
 
-        $result = (new OpisValidator)->validate($value, $schema);
+        try {
+            $result = (new OpisValidator)->validate($value, $schema);
+        } catch (SchemaException) {
+            return 'the recovered rules are no schema a validator reads';
+        }
         if ($result->isValid()) {
             return null;
         }

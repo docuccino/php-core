@@ -90,6 +90,16 @@ final readonly class Contribution
         return [$this->layer->value, $this->specificity] > [$incumbent->layer->value, $incumbent->specificity];
     }
 
+    /**
+     * Whether the two say the same of who wrote something.
+     *
+     * @internal
+     */
+    public function equals(self $other): bool
+    {
+        return $this == $other;
+    }
+
     /** A stable key grouping fields that belong to the same provenance record. */
     public function recordKey(): string
     {

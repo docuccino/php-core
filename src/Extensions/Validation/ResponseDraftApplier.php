@@ -23,9 +23,12 @@ final class ResponseDraftApplier
 {
     public function apply(OperationDraft $operation, ResponseDraft $draft, string $producer, ?Source $source = null): void
     {
+        $operation->answer($draft->status, static fn (ResponseDraft $response) => self::merge($response, $draft, Contribution::forProducer($producer, $source)));
+    }
+
+    private static function merge(ResponseDraft $response, ResponseDraft $draft, Contribution $contribution): void
+    {
         $frozen = $draft->freeze();
-        $response = $operation->response($draft->status);
-        $contribution = Contribution::forProducer($producer, $source);
 
         // Whether this producer READ the status it keyed at or stood in for one travels with the merge,
         // and every producer reaching a status contributes — so a status one of them read is never left
@@ -63,14 +66,14 @@ final class ResponseDraftApplier
             // constrains nothing under it — "a body of this type, shape unknown" — states an EMPTY schema,
             // and a merge driven by the keyword loop alone would read that as nothing to say and drop the
             // representation the producer had proved.
-            $response->content((string) $mediaType);
+            $content = $response->content((string) $mediaType);
 
             $schema = is_array($media) && is_array($media['schema'] ?? null) ? $media['schema'] : [];
             foreach ($schema as $keyword => $value) {
                 if ($keyword === 'x-docuccino') {
                     continue;
                 }
-                $response->content((string) $mediaType)->set((string) $keyword, $value, $contribution);
+                $content->set((string) $keyword, $value, $contribution);
             }
 
             // Carry the media-type example (a sibling of `schema`) across the merge; first writer wins.

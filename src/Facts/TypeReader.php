@@ -169,13 +169,30 @@ final class TypeReader
         }
 
         /** @var array<string, mixed> $schema */
-        $schema = LiteralObjects::spelled($schema, sent: false);
+        $schema = LiteralObjects::held($schema);
 
         $unresolved = TypeReferences::unresolved($schema);
         if ($unresolved !== null) {
             $reader->report($at, "has `{$unresolved}`, which this cannot resolve: a reference has to be `#/components/schemas/` and the key of a type");
 
             return null;
+        }
+
+        return $schema;
+    }
+
+    /**
+     * The same for a draft, which takes a keyword that is null for one nobody stated. Without it the schema says less,
+     * and nothing that is wrong.
+     *
+     * @param  array<string, mixed>  $schema
+     * @return array<string, mixed>
+     */
+    public static function forDraft(array $schema, string $at, ValueReader $reader): array
+    {
+        foreach (array_keys($schema, null, true) as $keyword) {
+            $reader->report("{$at}.{$keyword}", 'is null, which cannot be published here');
+            unset($schema[$keyword]);
         }
 
         return $schema;

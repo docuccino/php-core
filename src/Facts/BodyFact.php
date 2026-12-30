@@ -6,6 +6,7 @@ namespace Docuccino\Core\Facts;
 
 use Docuccino\Core\Draft\OperationDraft;
 use Docuccino\Core\Draft\SchemaNotes;
+use Docuccino\Core\Extensions\Schema\EnumDecoration;
 use Docuccino\Core\Patch\Contribution;
 
 /**
@@ -29,21 +30,23 @@ final readonly class BodyFact implements TypedFact
         public Contribution $by,
     ) {}
 
-    public function schema(): array
+    public function schemas(): array
     {
-        return $this->schema;
+        return ['' => $this->schema];
     }
 
-    public function withSchema(array $schema): static
+    public function withSchemas(array $schemas): static
     {
-        return new self($schema, $this->mediaTypes, $this->required, $this->by);
+        return new self($schemas[''] ?? $this->schema, $this->mediaTypes, $this->required, $this->by);
     }
 
     public function applyTo(OperationDraft $operation): void
     {
+        // A closed list comes with its names or has none, and the document says only how they are spelled.
+        $schema = EnumDecoration::named($this->schema, $operation->representation()->enumNaming, derive: false);
         $operation->set('requestBody', [
             ...($this->required ? ['required' => true] : []),
-            'content' => array_fill_keys($this->mediaTypes, ['schema' => $this->schema]),
+            'content' => array_fill_keys($this->mediaTypes, ['schema' => $schema]),
         ], $this->by);
     }
 
@@ -52,7 +55,7 @@ final readonly class BodyFact implements TypedFact
         return [
             ...FactReader::envelope(self::KIND, 'body', $this->by),
             // The notes of a field are sent as the description they are published as.
-            ...FactType::whole(SchemaNotes::rendered($this->schema)),
+            ...FactType::toArray(SchemaNotes::rendered($this->schema)),
             'mediaTypes' => $this->mediaTypes,
             ...($this->required ? [] : ['presence' => 'optional']),
         ];

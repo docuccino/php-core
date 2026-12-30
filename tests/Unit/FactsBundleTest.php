@@ -248,7 +248,7 @@ it('leaves out a fact it cannot trust, and says which', function (array $members
     'a name that ends a line' => [['name' => "token\n"], '.name is not text without control characters.'],
     'a name with a C1 control' => [['name' => "to\u{9B}ken"], '.name is not text without control characters.'],
     'a word for a type' => [['type' => 'string'], '.type is not an object.'],
-    'a kind of type it does not know' => [['type' => ['kind' => 'object', 'fields' => []]], '.type.kind is not one this reads, which is scalar or literal or null or list or map or union or ref or unknown.'],
+    'a kind of type it does not know' => [['type' => ['kind' => 'tuple', 'items' => []]], '.type.kind is not one this reads, which is scalar or literal or null or list or map or union or intersection or object or ref or unknown.'],
     'a scalar it does not know' => [['type' => ['kind' => 'scalar', 'scalar' => 'decimal']], '.type.scalar is not one this reads, which is string or int or float or bool.'],
     'a yes for a presence' => [['presence' => true], '.presence is not one this reads, which is required or optional.'],
     'a type and a schema' => [['schema' => ['type' => 'string']], ' has a `type` and a `schema`, which may say two things.'],

@@ -11,13 +11,17 @@ namespace Docuccino\Core\Facts;
  */
 interface TypedFact extends Fact
 {
-    /** @return array<string, mixed>|null */
-    public function schema(): ?array;
+    /**
+     * Each type it states, by the part of the fact it is of: `''` for the type of the fact itself, and `header:<name>`.
+     *
+     * @return array<string, array<string, mixed>>
+     */
+    public function schemas(): array;
 
     /**
-     * The same fact stating another type. `[]` accepts anything.
+     * The same fact stating other types. `[]` accepts anything.
      *
-     * @param  array<string, mixed>  $schema
+     * @param  array<string, array<string, mixed>>  $schemas  by the part, and any left out stays as it is
      */
-    public function withSchema(array $schema): static;
+    public function withSchemas(array $schemas): static;
 }

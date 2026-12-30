@@ -7,10 +7,15 @@ namespace Docuccino\Core\Draft;
 use Docuccino\Core\Document\NodeExtension;
 use Docuccino\Core\Document\ResponseObject;
 use Docuccino\Core\Extensions\Schema\ComponentNames;
+use Docuccino\Core\Facts\ErrorName;
+use Docuccino\Core\Facts\Fact;
+use Docuccino\Core\Facts\ResponseExamplesFact;
+use Docuccino\Core\Facts\ResponseFact;
 use Docuccino\Core\Patch\Contribution;
 use Docuccino\Core\Patch\PatchGuard;
 use Docuccino\Core\Patch\PatchResult;
 use Docuccino\Core\Support\Hydrate;
+use LogicException;
 
 /**
  * A mutable OAS response builder, keyed in its parent operation by status. Description and `$ref`
@@ -97,6 +102,9 @@ final class ResponseDraft
      */
     public const STATUS_UNPLACED = 'statusUnplaced';
 
+    /** The fields {@see facts()} states. */
+    private const array STATED = [self::COMPONENT, '$ref', 'description', 'headers'];
+
     private readonly PatchGuard $guard;
 
     /** Whether EVERY producer that keyed this response called its status a stand-in; null until one does. */
@@ -159,6 +167,9 @@ final class ResponseDraft
      * @var array<string, mixed>
      */
     private array $declaredExample = [];
+
+    /** @var array<string, Contribution> who named each media type ({@see supersedeMediaRange()}) */
+    private array $namedMediaTypes = [];
 
     private ?string $id = null;
 
@@ -359,7 +370,7 @@ final class ResponseDraft
         }
 
         foreach ($other->declaredExample as $mediaType => $example) {
-            $this->declareExamples((string) $mediaType, [], $example);
+            $this->declareExample((string) $mediaType, $example);
         }
 
         foreach ($other->illustratedExamples as $mediaType => $named) {
@@ -371,6 +382,84 @@ final class ResponseDraft
         }
 
         $this->recordStatusPlacement($other->statusIsUnplaced());
+    }
+
+    /**
+     * Everything written here as facts, for {@see OperationDraft::answer()}. The value that stands in each place is
+     * stated, and none it stood in the way of, so two things that contest one are answered one after the other.
+     *
+     * @internal
+     *
+     * @return list<Fact>
+     */
+    public function facts(): array
+    {
+        if (array_diff($this->guard->fields(), self::STATED) !== []) {
+            throw new LogicException('A response has a field no fact carries: '.implode(', ', array_diff($this->guard->fields(), self::STATED)));
+        }
+
+        $status = $this->status;
+        $statusRead = $this->statusUnplaced === null ? null : ! $this->statusUnplaced;
+        $facts = [];
+        $said = $this->guard->contributionsTogether();
+        if ($said === [] && ($statusRead !== null || ! $this->saysWhatIsSent())) {
+            $said = [['by' => Contribution::fallback(), 'fields' => []]];
+        }
+        foreach ($said as ['by' => $by, 'fields' => $fields]) {
+            $name = Hydrate::stringOrNull($fields[self::COMPONENT] ?? null);
+            /** @var array<string, mixed>|null $headers */
+            $headers = $fields['headers'] ?? null;
+            $facts[] = new ResponseFact(
+                $status,
+                $by,
+                description: Hydrate::stringOrNull($fields['description'] ?? null),
+                statusRead: $facts === [] ? $statusRead : null,
+                component: $name === null ? null : new ErrorName($name, $this->componentIsStatusDefault, $this->componentNamesResponse, $this->componentDescription),
+                reference: Hydrate::stringOrNull($fields['$ref'] ?? null),
+                headers: $headers,
+            );
+        }
+
+        foreach ($this->content as $mediaType => $body) {
+            // One nothing constrains is stated all the same: it is a body of any shape, which is not no body.
+            $unsaid = ['by' => $this->namedMediaTypes[$mediaType] ?? Contribution::fallback(), 'schema' => [], 'isWhole' => false];
+            $sentences = array_keys($this->schemaDescriptions[$mediaType] ?? []);
+            foreach (array_pad($body->statements(), max(1, count($sentences)), $unsaid) as $at => ['by' => $by, 'schema' => $schema, 'isWhole' => $isWhole]) {
+                $facts[] = new ResponseFact(
+                    $status,
+                    $by,
+                    mediaType: (string) $mediaType,
+                    schema: $schema,
+                    isWhole: $isWhole,
+                    namesMediaType: isset($this->namedMediaTypes[$mediaType]),
+                    typeDescription: isset($sentences[$at]) ? (string) $sentences[$at] : null,
+                );
+            }
+        }
+
+        foreach (array_keys($this->declaredExamples + $this->declaredExample) as $mediaType) {
+            $facts[] = new ResponseExamplesFact($status, (string) $mediaType, Contribution::attribute(), self::exampleIn($this->declaredExample, $mediaType), named: $this->declaredExamples[$mediaType] ?? []);
+        }
+        foreach (array_keys($this->illustratedExamples + $this->examples) as $mediaType) {
+            $facts[] = new ResponseExamplesFact($status, (string) $mediaType, Contribution::fallback(), self::exampleIn($this->examples, $mediaType), $this->examplePlaceholders[$mediaType] ?? [], $this->illustratedExamples[$mediaType] ?? []);
+        }
+
+        return $facts;
+    }
+
+    /**
+     * @param  array<string, mixed>  $examples
+     * @return array{example?: mixed}
+     */
+    private static function exampleIn(array $examples, string $mediaType): array
+    {
+        return array_key_exists($mediaType, $examples) ? ['example' => $examples[$mediaType]] : [];
+    }
+
+    /** Whether there is a body or an example here, either of which says there is an answer. */
+    private function saysWhatIsSent(): bool
+    {
+        return [...$this->content, ...$this->declaredExamples, ...$this->declaredExample, ...$this->illustratedExamples, ...$this->examples] !== [];
     }
 
     /**
@@ -444,6 +533,7 @@ final class ResponseDraft
             return;
         }
 
+        $this->namedMediaTypes[$mediaType] = $by;
         foreach ($this->content as $key => $draft) {
             if (self::covers((string) $key, $mediaType) && $draft->isSupersededBy($by)) {
                 unset($this->content[$key]);
@@ -567,8 +657,18 @@ final class ResponseDraft
         }
 
         if ($singular !== null) {
-            $this->declaredExample[$mediaType] ??= $singular;
+            $this->declareExample($mediaType, $singular);
         }
+    }
+
+    /**
+     * The singular of {@see declareExamples()}, where null is what the body is and not that there is none.
+     *
+     * @internal For {@see ResponseExamplesFact}.
+     */
+    public function declareExample(string $mediaType, mixed $example): void
+    {
+        $this->declaredExample[$mediaType] ??= $example;
     }
 
     /** The first media type registered, or `''` when the response has none. */

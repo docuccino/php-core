@@ -11,6 +11,7 @@ use Docuccino\Core\Patch\Contribution;
 use Docuccino\Core\Patch\PatchGuard;
 use Docuccino\Core\Patch\PatchResult;
 use Docuccino\Core\Patch\Remove;
+use LogicException;
 
 /**
  * A mutable JSON Schema builder. Scalar keywords (type, format, enum, required, …) go through the
@@ -35,6 +36,9 @@ final class SchemaDraft
      * @var list<string>
      */
     private array $removed = [];
+
+    /** Who last wrote a shape here whole ({@see declareShape()}), and null where nobody did. */
+    private ?Contribution $declaredBy = null;
 
     private ?string $id = null;
 
@@ -97,6 +101,7 @@ final class SchemaDraft
      */
     public function declareShape(array $schema, Contribution $by): void
     {
+        $this->declaredBy = $by;
         if (SchemaKeywords::statesShape($schema)) {
             $standing = $this->guard->resolved();
             foreach (SchemaKeywords::survivors($schema, $standing) as $keyword => $survivor) {
@@ -120,6 +125,27 @@ final class SchemaDraft
         foreach ($schema as $keyword => $value) {
             $this->guard->apply((string) $keyword, $value, $by);
         }
+    }
+
+    /**
+     * What each contribution says of this schema, and whether it declared a whole shape.
+     *
+     * @internal For {@see ResponseDraft::facts()}.
+     *
+     * @return list<array{by: Contribution, schema: array<string, mixed>, isWhole: bool}>
+     */
+    public function statements(): array
+    {
+        if ($this->properties !== []) {
+            throw new LogicException('A schema built a property at a time cannot be stated: its properties are in no keyword.');
+        }
+
+        $statements = array_map(
+            fn (array $said): array => ['by' => $said['by'], 'schema' => $said['fields'], 'isWhole' => $this->declaredBy?->equals($said['by']) === true],
+            $this->guard->contributionsTogether(),
+        );
+
+        return $statements === [] && $this->declaredBy !== null ? [['by' => $this->declaredBy, 'schema' => [], 'isWhole' => true]] : $statements;
     }
 
     public function property(string $name): self

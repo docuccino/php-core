@@ -35,6 +35,7 @@ final class ParameterFactReader
             $typed => FactType::read($fact['type'], $at.'.type', $reader),
             default => null,
         };
+        $schema = $schema === null ? null : TypeReader::forDraft($schema, $at.'.schema', $reader);
         $presence = array_key_exists('presence', $fact) ? $reader->oneOf($fact, 'presence', ['required', 'optional'], $at) : null;
         $by = $reader->contribution($fact, $at);
 
@@ -160,6 +161,10 @@ final class ParameterFactReader
         $examples = array_key_exists('examples', $fact) ? $reader->list($fact['examples'], $at.'.examples') : [];
         if (count($examples) > 1) {
             $reader->report($at.'.examples', 'has more than one, and only the first is read');
+        }
+
+        if ($examples !== [] && $examples[0] === null) {
+            $reader->report($at.'.examples[0]', 'is null, which cannot be published here');
         }
 
         return $examples[0] ?? null;

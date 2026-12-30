@@ -11,7 +11,7 @@ use Docuccino\Core\Extensions\Context\RouteNotes;
 use Docuccino\Core\Extensions\Contracts\RouteNoteCollector;
 use Docuccino\Core\Extensions\Schema\ComponentNames;
 use Docuccino\Core\Facts\Fact;
-use Docuccino\Core\Facts\FactType;
+use Docuccino\Core\Facts\FactReader;
 use Docuccino\Core\Facts\SecurityFact;
 use Docuccino\Core\Support\Hydrate;
 
@@ -128,7 +128,7 @@ final readonly class OperationFragment
             componentSecuritySchemeBases: ComponentNames::rekey($this->componentSecuritySchemeBases, $securitySchemes),
             notes: $this->notes,
             webhook: $this->webhook,
-            facts: $this->facts === null ? null : array_map(static fn (array $fact): array => FactType::renamedIn(SecurityFact::renamedIn($fact, $securitySchemes), $schemas), $this->facts),
+            facts: $this->facts === null ? null : array_map(static fn (array $fact): array => FactReader::renamedIn($fact, $schemas, $responses, $securitySchemes), $this->facts),
         );
     }
 

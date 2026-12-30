@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Docuccino\Core\Draft;
 
+use Closure;
 use Docuccino\Core\Document\NodeExtension;
 use Docuccino\Core\Document\Operation;
 use Docuccino\Core\Extensions\Context\RepresentationPolicy;
@@ -11,6 +12,9 @@ use Docuccino\Core\Extensions\Validation\DeepObjectMembers;
 use Docuccino\Core\Extensions\Validation\FieldPath;
 use Docuccino\Core\Facts\Fact;
 use Docuccino\Core\Facts\ParameterFact;
+use Docuccino\Core\Facts\ResponseExamplesFact;
+use Docuccino\Core\Facts\ResponseFact;
+use Docuccino\Core\Facts\SettledStatusFact;
 use Docuccino\Core\Patch\Contribution;
 use Docuccino\Core\Patch\PatchGuard;
 use Docuccino\Core\Patch\PatchResult;
@@ -18,6 +22,7 @@ use Docuccino\Core\Provenance\OverrodeEntry;
 use Docuccino\Core\Provenance\Provenance;
 use Docuccino\Core\Provenance\ProvenanceRecord;
 use Docuccino\Core\Support\Hydrate;
+use Docuccino\Core\Support\ReasonPhrase;
 
 /**
  * The mutable operation builder. Scalar fields go through the guard; parameters merge by
@@ -234,6 +239,10 @@ final class OperationDraft
         return $under !== null && array_slice(FieldPath::fromQueryName($name) ?? [], 0, count($under)) === $under;
     }
 
+    /**
+     * The response at a status, there from now on, and written to in place. It is what an application's own extension
+     * uses. One of this product uses {@see answer()}, and {@see responseAt()} to read.
+     */
     public function response(string $status): ResponseDraft
     {
         return $this->responses[$status] ??= new ResponseDraft($status);
@@ -244,9 +253,106 @@ final class OperationDraft
         return isset($this->responses[$status]);
     }
 
+    /**
+     * What is answered at a status so far, or null where nothing is.
+     *
+     * @internal For the extensions of this product, as {@see answer()} is.
+     */
+    public function responseAt(string $status): ?StandingResponse
+    {
+        return isset($this->responses[$status]) ? new StandingResponse($this->responses[$status]) : null;
+    }
+
+    /**
+     * State what is answered at a status: `$write` is given an empty response, and each part it writes there is stated
+     * at the contribution it gave. What is answered at the status already keeps whatever ranks as high.
+     *
+     * `$declaredBy` is for an author who named the status. What only stood in for it is settled before anything is
+     * written ({@see supersedeStatusRange()}, {@see supersedeUnreadStatus()}).
+     *
+     * @internal It is stated as facts, whose shape is still a draft.
+     *
+     * @param  Closure(ResponseDraft): mixed  $write
+     */
+    public function answer(string $status, Closure $write, ?Contribution $declaredBy = null): void
+    {
+        if ($declaredBy !== null) {
+            // First, or it would be described by the words of the stand-in.
+            $this->state(new ResponseFact($status, Contribution::fallback(), description: ReasonPhrase::of($status)));
+            $this->supersedeStatusRange($status, $declaredBy);
+            $this->supersedeUnreadStatus($status, $declaredBy);
+        }
+
+        $response = new ResponseDraft($status);
+        $write($response);
+        foreach ($response->facts() as $fact) {
+            $this->state($fact);
+        }
+    }
+
     public function removeResponse(string $status): void
     {
+        if (! isset($this->responses[$status])) {
+            return;
+        }
         unset($this->responses[$status]);
+
+        // What was stated about it goes too, or a replay of the facts would bring it back. That a stand-in for it
+        // is settled holds whether or not it is still there.
+        $facts = [];
+        foreach ($this->facts ?? [] as $fact) {
+            if ($fact instanceof SettledStatusFact && $fact->status === $status) {
+                $facts[] = new SettledStatusFact($fact->standIn, null, $fact->by);
+            } elseif (! ($fact instanceof ResponseFact || $fact instanceof ResponseExamplesFact) || $fact->status !== $status) {
+                $facts[] = $fact;
+            }
+        }
+        $this->facts = $this->facts === null ? null : $facts;
+    }
+
+    /**
+     * What a declared status can settle: each key of the document that may only be standing in for it.
+     *
+     * @internal
+     *
+     * @return list<self::REDIRECT_RANGE|self::UNREAD_STATUS>
+     */
+    public static function standInsFor(string $status): array
+    {
+        return [
+            ...(preg_match('/^3\d\d$/D', $status) === 1 ? [self::REDIRECT_RANGE] : []),
+            ...(self::retiresUnreadStatus($status) ? [self::UNREAD_STATUS] : []),
+        ];
+    }
+
+    /**
+     * The one place a stand-in is retired and what it found handed on, for {@see supersedeStatusRange()} and
+     * {@see supersedeUnreadStatus()}, which say when and why. With no status to have it, it only goes.
+     *
+     * @internal Called only by {@see SettledStatusFact}.
+     */
+    public function settle(string $standIn, ?string $status, Contribution $by): void
+    {
+        $isUnread = $standIn === self::UNREAD_STATUS;
+        $found = $this->responses[$standIn] ?? null;
+        if ($found !== null && $found->isSupersededBy($by) && (! $isUnread || $found->statusIsUnplaced())) {
+            unset($this->responses[$standIn]);
+        } else {
+            $found = null;
+        }
+
+        // A range stood for one status, and an unread one for as many as are declared.
+        if ($isUnread) {
+            $found = $this->retiredUnread = $found ?? $this->retiredUnread;
+        }
+
+        if ($found !== null && $status !== null) {
+            $declared = $this->response($status);
+            if ($isUnread) {
+                $declared->recordStatusPlacement(false);
+            }
+            $declared->absorb($found);
+        }
     }
 
     /**
@@ -273,18 +379,9 @@ final class OperationDraft
      */
     public function supersedeStatusRange(string $status, Contribution $by): void
     {
-        if (preg_match('/^3\d\d$/D', $status) !== 1) {
-            return;
+        if (in_array(self::REDIRECT_RANGE, self::standInsFor($status), true)) {
+            $this->state(new SettledStatusFact(self::REDIRECT_RANGE, $status, $by));
         }
-
-        $range = $this->responses[self::REDIRECT_RANGE] ?? null;
-
-        if ($range === null || ! $range->isSupersededBy($by)) {
-            return;
-        }
-
-        unset($this->responses[self::REDIRECT_RANGE]);
-        $this->response($status)->absorb($range);
     }
 
     /**
@@ -309,20 +406,8 @@ final class OperationDraft
      */
     public function supersedeUnreadStatus(string $status, Contribution $by): void
     {
-        if (! self::retiresUnreadStatus($status)) {
-            return;
-        }
-
-        $standIn = $this->responses[self::UNREAD_STATUS] ?? null;
-        if ($standIn !== null && $standIn->statusIsUnplaced() && $standIn->isSupersededBy($by)) {
-            unset($this->responses[self::UNREAD_STATUS]);
-            $this->retiredUnread = $standIn;
-        }
-
-        if ($this->retiredUnread !== null) {
-            $declared = $this->response($status);
-            $declared->recordStatusPlacement(false);
-            $declared->absorb($this->retiredUnread);
+        if (in_array(self::UNREAD_STATUS, self::standInsFor($status), true)) {
+            $this->state(new SettledStatusFact(self::UNREAD_STATUS, $status, $by));
         }
     }
 

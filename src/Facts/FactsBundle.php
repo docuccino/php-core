@@ -12,7 +12,9 @@ use Docuccino\Core\Patch\Contribution;
 use Docuccino\Core\Support\Arr;
 use Docuccino\Core\Support\Json;
 use Docuccino\Core\Support\JsonValue;
+use Docuccino\Core\Support\ReasonPhrase;
 use JsonException;
+use stdClass;
 
 /**
  * The types and facts read out of a bundle (docs/design/multi-language.md §4), facts by their operation.
@@ -32,9 +34,10 @@ final class FactsBundle
 
     /**
      * By method, path and host (`''` for none, and in lower case, since hosts are alike in any), each fact by where
-     * it is in the bundle. Null for an operation left out, which nothing brings back.
+     * it is in the bundle. `unread` is each status a fact that could not be read was about. Null for an operation
+     * left out, which nothing brings back.
      *
-     * @var array<string, array<string, array<string, array{facts: array<string, Fact>, group: string|null}|null>>>
+     * @var array<string, array<string, array<string, array{facts: array<array-key, Fact>, unread: list<string>, group: string|null}|null>>>
      */
     private array $operations = [];
 
@@ -43,6 +46,9 @@ final class FactsBundle
 
     /** @var array<array-key, TypeDeclaration> by the key references name them by */
     private array $types = [];
+
+    /** @var array<array-key, array<string, mixed>> the shared responses, by the key a fact names each by */
+    private array $responses = [];
 
     /** @param  list<array<string, mixed>>|null  $documentSecurity */
     private function __construct(
@@ -84,7 +90,7 @@ final class FactsBundle
             return $bundle;
         }
 
-        $reader->reportUnread($root, ['facts', 'adapter', 'packages', 'securitySchemes', 'types', 'operations'], 'bundle');
+        $reader->reportUnread($root, ['facts', 'adapter', 'packages', 'securitySchemes', 'responses', 'types', 'operations'], 'bundle');
 
         if (array_key_exists('securitySchemes', $root)) {
             $bundle->securitySchemes($root['securitySchemes']);
@@ -92,6 +98,10 @@ final class FactsBundle
 
         if (array_key_exists('types', $root)) {
             $bundle->types = TypeReader::read($root['types'], $reader);
+        }
+
+        if (array_key_exists('responses', $root)) {
+            $bundle->responses($root['responses']);
         }
 
         foreach ($reader->list($root['operations'] ?? null, 'operations') as $index => $operation) {
@@ -134,6 +144,16 @@ final class FactsBundle
     public function securityScheme(string $name): ?array
     {
         return $this->securitySchemes[$name] ?? null;
+    }
+
+    /**
+     * The shared response a {@see ResponseFact} names, or null where the bundle has none that could be read.
+     *
+     * @return array<string, mixed>|null
+     */
+    public function sharedResponse(string $key): ?array
+    {
+        return $this->responses[$key] ?? null;
     }
 
     /**
@@ -180,7 +200,8 @@ final class FactsBundle
     }
 
     /**
-     * Has every type, and every fact, that leads to a type nobody could read accept anything.
+     * Has every type, every fact and every shared response that leads to a type nobody could read accept anything,
+     * and then every answer that something unread may have been about.
      */
     private function widenWhatIsLost(): void
     {
@@ -189,18 +210,60 @@ final class FactsBundle
         foreach ($this->types as $key => $type) {
             $schemas[TypeReferences::to((string) $key)] = $type->schema;
         }
+        foreach ($this->responses as $key => $response) {
+            $schemas['responses.'.$key] = $response;
+        }
         foreach ($this->typedFacts() as $at => [$fact]) {
-            $schemas[$at] = $fact->schema() ?? [];
+            foreach ($fact->schemas() as $part => $schema) {
+                $schemas[self::partOf($at, $part)] = $schema;
+            }
         }
 
         $lost = TypeReferences::lost($schemas);
         $this->types = TypeReader::widened($this->types, $lost, $this->reader);
-        foreach ($this->typedFacts() as $at => [$fact, $method, $path, $host]) {
-            if (isset($lost[$at], $this->operations[$method][$path][$host])) {
-                $this->reader->report($at, "leads to `{$lost[$at]}`, which is no type that was read, so anything is accepted");
-                $this->operations[$method][$path][$host]['facts'][$at] = $fact->withSchema([]);
+        foreach ($this->responses as $key => $response) {
+            if ($this->reportLost($lost, 'responses.'.$key)) {
+                $this->responses[$key] = [...array_intersect_key($response, ['description' => true]), 'content' => ['*/*' => ['schema' => []]]];
             }
         }
+        foreach ($this->typedFacts() as $at => [$fact, $method, $path, $host]) {
+            $gone = array_filter($fact->schemas(), fn (string $part): bool => $this->reportLost($lost, self::partOf($at, $part)), ARRAY_FILTER_USE_KEY);
+            if ($gone === [] || ! isset($this->operations[$method][$path][$host])) {
+                continue;
+            }
+
+            $this->operations[$method][$path][$host]['facts'][$at] = $fact->withSchemas(array_map(static fn (): array => [], $gone));
+            // Its body was to go over the ones that ranked below it, so they are no more certain than it is.
+            if ($fact instanceof ResponseFact && isset($gone[''])) {
+                $this->reader->report($at, "is about an answer, so `{$fact->status}` is published with a body of any shape");
+                $this->operations[$method][$path][$host]['unread'][] = $fact->status;
+            }
+        }
+
+        foreach ($this->operations as $method => $paths) {
+            foreach ($paths as $path => $hosts) {
+                foreach ($hosts as $host => $operation) {
+                    if ($operation !== null && $operation['unread'] !== []) {
+                        $this->operations[$method][$path][$host] = [...$operation, 'facts' => self::withLostAnswers($operation['facts'], $operation['unread'])];
+                    }
+                }
+            }
+        }
+    }
+
+    /** @param  array<string, string>  $lost  what {@see TypeReferences::lost()} answers */
+    private function reportLost(array $lost, string $at): bool
+    {
+        if (isset($lost[$at])) {
+            $this->reader->report($at, "leads to `{$lost[$at]}`, which is no type that was read, so anything is accepted");
+        }
+
+        return isset($lost[$at]);
+    }
+
+    private static function partOf(string $at, string $part): string
+    {
+        return $part === '' ? $at : $at.'.'.$part;
     }
 
     /** @return iterable<string, array{TypedFact, string, string, string}> by where each is, with its operation */
@@ -211,7 +274,7 @@ final class FactsBundle
                 foreach ($hosts as $host => $operation) {
                     foreach ($operation['facts'] ?? [] as $at => $fact) {
                         if ($fact instanceof TypedFact) {
-                            yield $at => [$fact, $method, $path, (string) $host];
+                            yield (string) $at => [$fact, $method, $path, (string) $host];
                         }
                     }
                 }
@@ -232,6 +295,19 @@ final class FactsBundle
             $scheme = $this->reader->object($sent, $at);
             if ($scheme !== null && $this->reader->oneOf($scheme, 'type', ['apiKey', 'http', 'mutualTLS', 'oauth2', 'openIdConnect'], $at) !== null) {
                 $this->securitySchemes[$name] = Arr::stringKeyed($scheme);
+            }
+        }
+    }
+
+    private function responses(mixed $value): void
+    {
+        foreach ($this->reader->object($value, 'responses') ?? [] as $key => $sent) {
+            $response = $this->reader->object($sent, 'responses.'.$key);
+            $response = $response === null ? null : LiteralObjects::held(Arr::stringKeyed($response), LiteralObjects::RESPONSE);
+            if ($response === null || ! ComponentNames::isLegal((string) $key) || TypeReferences::unresolved($response) !== null) {
+                $this->reader->report('responses.'.$key, 'is not a response this can publish, or not under a key a component can have');
+            } else {
+                $this->responses[$key] = $response;
             }
         }
     }
@@ -266,7 +342,7 @@ final class FactsBundle
 
     /**
      * @param  array<array-key, mixed>  $operation
-     * @return array{facts: array<string, Fact>, group: string|null}|null
+     * @return array{facts: array<array-key, Fact>, unread: list<string>, group: string|null}|null
      */
     private function entry(array $operation, ?string $path, string $at): ?array
     {
@@ -290,7 +366,8 @@ final class FactsBundle
             return null;
         }
 
-        $facts = $this->operationFacts($operation['facts'] ?? null, $at.'.facts');
+        $unread = [];
+        $facts = $this->operationFacts($operation['facts'] ?? null, $at.'.facts', $unread);
 
         $security = SecurityFactReader::requirements($operation['security'] ?? null, $at.'.security', $this->reader);
         $requires = AuthorizationFactReader::requirements($operation['authorization'] ?? null, $at.'.authorization', $this->reader);
@@ -309,7 +386,7 @@ final class FactsBundle
             }
         }
 
-        return ['facts' => $this->withPathsRequired($facts, $at.'.facts'), 'group' => $this->reader->optionalText($operation, 'group', $at)];
+        return ['facts' => $this->withPathsRequired($facts, $at.'.facts'), 'unread' => $unread, 'group' => $this->reader->optionalText($operation, 'group', $at)];
     }
 
     /**
@@ -371,8 +448,11 @@ final class FactsBundle
         return '/'.implode('/', $segments);
     }
 
-    /** @return array<string, Fact>|null */
-    private function operationFacts(mixed $value, string $at): ?array
+    /**
+     * @param  list<string>  $unread  filled with the status each response fact that is left out was about
+     * @return array<string, Fact>|null
+     */
+    private function operationFacts(mixed $value, string $at, array &$unread): ?array
     {
         if (! is_array($value) || ! array_is_list($value)) {
             $this->reader->report($at, 'is not a list, so its operation is left out');
@@ -384,14 +464,99 @@ final class FactsBundle
         $leftOut = false;
         foreach ($value as $index => $sent) {
             $fact = FactReader::read($sent, "{$at}[{$index}]", $this->reader);
+            $shared = $fact instanceof ResponseFact && $fact->reference !== null ? substr($fact->reference, strlen(ResponseFact::SHARED)) : null;
+            if ($shared !== null && ! isset($this->responses[$shared])) {
+                $this->reader->report("{$at}[{$index}].sharedResponse", "names `{$shared}`, which is no response that was read");
+                $fact = null;
+            }
             if ($fact !== null) {
                 $facts["{$at}[{$index}]"] = $fact;
-            } elseif (FactReader::mayRestrict($sent)) {
+
+                continue;
+            }
+
+            if (FactReader::mayRestrict($sent)) {
                 $this->reader->report("{$at}[{$index}]", 'may say who can use the operation, so the operation is left out');
                 $leftOut = true;
+            }
+            $status = self::lostStatus($sent);
+            if ($status !== null) {
+                $this->reader->report("{$at}[{$index}]", "is about an answer, so `{$status}` is published with a body of any shape");
+                $unread[] = $status;
             }
         }
 
         return $leftOut ? null : $facts;
+    }
+
+    /**
+     * The status a fact that was not read is about, `default` where it is about a response and does not say which,
+     * or null where it is about something else.
+     */
+    private static function lostStatus(mixed $sent): ?string
+    {
+        $fact = $sent instanceof stdClass ? get_object_vars($sent) : $sent;
+        if (! is_array($fact)) {
+            return null;
+        }
+
+        // An example promises nothing.
+        if (($fact['fact'] ?? null) === ResponseExamplesFact::KIND) {
+            return null;
+        }
+
+        $affects = is_string($fact['affects'] ?? null) ? $fact['affects'] : '';
+        $stated = ResponseFactReader::status($fact['status'] ?? null);
+        if (preg_match('/\Aresponse:([1-5](?:XX|\d\d)|default)\z/', $affects, $of) === 1) {
+            return $stated === null || $stated === $of[1] ? $of[1] : OperationDraft::UNREAD_STATUS;
+        }
+
+        return $affects === 'response' || in_array($fact['fact'] ?? null, [ResponseFact::KIND, ResponseFact::ERROR], true)
+            ? $stated ?? OperationDraft::UNREAD_STATUS
+            : null;
+    }
+
+    /**
+     * What an operation may still promise of its answers when a fact about one could not be read. That fact could have
+     * given a status nobody else names, or a body unlike the one the others give. So its status stays, or `default`
+     * where that is not known either, and every body it could have been about may be anything.
+     *
+     * @param  array<array-key, Fact>  $facts
+     * @param  list<string>  $statuses  the {@see lostStatus()} of each fact left out of them
+     * @return array<array-key, Fact>
+     */
+    private static function withLostAnswers(array $facts, array $statuses): array
+    {
+        // A stand-in's body goes to whatever status is declared in its place, so losing one can be about any.
+        $answers = array_filter($facts, static fn (Fact $fact): bool => $fact instanceof ResponseFact);
+        if (array_intersect($statuses, [OperationDraft::REDIRECT_RANGE, OperationDraft::UNREAD_STATUS]) !== []) {
+            $statuses = [...$statuses, ...array_map(static fn (ResponseFact $fact): string => $fact->status, array_values($answers))];
+        }
+        $statuses = array_values(array_unique($statuses));
+
+        // And the other way about: the body a stand-in hands to a status is one the lost fact could have replaced.
+        $doubtful = array_merge($statuses, ...array_map(OperationDraft::standInsFor(...), $statuses));
+
+        $facts = array_filter($facts, static fn (Fact $fact): bool => ! $fact instanceof ResponseExamplesFact || ! in_array($fact->status, $doubtful, true));
+        $facts = array_map(static fn (Fact $fact): Fact => $fact instanceof ResponseFact && in_array($fact->status, $doubtful, true) ? self::widened($fact) : $fact, $facts);
+        foreach ($statuses as $status) {
+            $facts[] = new ResponseFact($status, Contribution::fallback(), description: ReasonPhrase::of($status), mediaType: '*/*', schema: []);
+        }
+
+        return $facts;
+    }
+
+    /** The same answer, with a body of any shape in place of the one it gives. */
+    private static function widened(ResponseFact $fact): ResponseFact
+    {
+        return new ResponseFact(
+            $fact->status,
+            $fact->by,
+            description: $fact->description,
+            statusRead: $fact->statusRead,
+            mediaType: $fact->schema === null ? null : $fact->mediaType,
+            schema: $fact->schema === null ? null : [],
+            namesMediaType: $fact->namesMediaType,
+        );
     }
 }

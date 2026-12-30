@@ -10,6 +10,7 @@ use Docuccino\Core\Diagnostics\Diagnostic;
 use Docuccino\Core\Diagnostics\Severity;
 use Docuccino\Core\Document\Parameter;
 use Docuccino\Core\Draft\OperationDraft;
+use Docuccino\Core\Draft\ResponseDraft;
 use Docuccino\Core\Extensions\Context\RouteContext;
 use Docuccino\Core\Extensions\Contracts\OperationExtension;
 use Docuccino\Core\Extensions\Contracts\OperationPhase;
@@ -117,7 +118,7 @@ final class AttributeExamplesExtension implements OperationExtension
             return;
         }
 
-        $operation->response($target->key)->declareExamples($target->mediaType, $named, $singular);
+        $operation->answer($target->key, static fn (ResponseDraft $response) => $response->declareExamples($target->mediaType, $named, $singular));
     }
 
     /**
@@ -184,7 +185,8 @@ final class AttributeExamplesExtension implements OperationExtension
             ? $this->successStatus($operation)
             : (string) $declaration->status;
 
-        if ($status === null || ! $operation->hasResponse($status)) {
+        $response = $status === null ? null : $operation->responseAt($status);
+        if ($status === null || $response === null) {
             $this->targetMissing($context, $declaration->status === null
                 ? 'this operation documents no success response'
                 : sprintf('this operation documents no %s response', $status));
@@ -192,7 +194,6 @@ final class AttributeExamplesExtension implements OperationExtension
             return null;
         }
 
-        $response = $operation->response($status);
         $mediaType = $declaration->mediaType ?? $response->primaryMediaType();
 
         if ($mediaType === '' || ! $response->hasContent($mediaType)) {

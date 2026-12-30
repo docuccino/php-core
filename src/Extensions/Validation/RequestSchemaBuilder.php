@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Docuccino\Core\Extensions\Validation;
 
 use Docuccino\Core\Diagnostics\Diagnostic;
+use Docuccino\Core\Diagnostics\Severity;
 use Docuccino\Core\Extensions\Context\RepresentationPolicy;
 
 /**
@@ -22,6 +23,9 @@ final class RequestSchemaBuilder
     private readonly FieldNode $root;
 
     private bool $multipart = false;
+
+    /** @var array<string, array<string, true>> the keywords left out of each field, by its path */
+    private array $impossible = [];
 
     public function __construct()
     {
@@ -69,6 +73,23 @@ final class RequestSchemaBuilder
     public function hasFields(): bool
     {
         return $this->root->properties !== [] || $this->root->items !== null;
+    }
+
+    /** Note that a field was given a limit no schema may hold, and goes without. */
+    public function leaveOut(string $path, string $keyword): void
+    {
+        $this->impossible[$path][$keyword] = true;
+    }
+
+    /** @return list<Diagnostic> */
+    public function impossibleLimits(): array
+    {
+        return array_map(static fn (string|int $path, array $keywords): Diagnostic => new Diagnostic(
+            severity: Severity::Warning,
+            code: 'validation.impossible-limit',
+            message: sprintf('A rule on field "%s" sets a limit that no schema can hold, so it was left out: %s.', $path, implode(', ', array_keys($keywords))),
+            help: 'Correct the limit: a length or a count is a whole number from 0, a multiple_of is above 0, and neither can be too large for JSON.',
+        ), array_keys($this->impossible), $this->impossible);
     }
 
     /**

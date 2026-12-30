@@ -115,14 +115,14 @@ final readonly class ParameterFact implements TypedFact
         };
     }
 
-    public function schema(): ?array
+    public function schemas(): array
     {
-        return $this->schema;
+        return $this->schema === null ? [] : ['' => $this->schema];
     }
 
-    public function withSchema(array $schema): static
+    public function withSchemas(array $schemas): static
     {
-        return new self($this->in, $this->name, $schema, $this->required, $this->by, $this->description, $this->notes, $this->default, $this->format, $this->example, $this->paraphrased, $this->bracketed, $this->binding, $this->defaultUnchecked, $this->commaSeparated, $this->memberOf, $this->keyOptional, $this->group);
+        return new self($this->in, $this->name, $schemas[''] ?? $this->schema, $this->required, $this->by, $this->description, $this->notes, $this->default, $this->format, $this->example, $this->paraphrased, $this->bracketed, $this->binding, $this->defaultUnchecked, $this->commaSeparated, $this->memberOf, $this->keyOptional, $this->group);
     }
 
     public function applyTo(OperationDraft $operation): void
@@ -321,15 +321,15 @@ final readonly class ParameterFact implements TypedFact
             return [
                 ...FactReader::envelope('openapi', $this->in, $this->by),
                 'target' => '/parameters/-',
-                'value' => ['in' => $this->in, 'name' => $this->parameterName(), 'schema' => LiteralObjects::spelled($this->schema ?? [], sent: true) ?: new stdClass],
+                'value' => ['in' => $this->in, 'name' => $this->parameterName(), 'schema' => LiteralObjects::sent($this->schema ?? []) ?: new stdClass],
             ];
         }
 
-        ['constraints' => $limits] = $type = $this->schema === null ? ['constraints' => []] : FactType::toArray($this->schema);
+        $type = $this->schema === null ? [] : FactType::toArray($this->schema);
         $constraints = [
             ...array_map(static fn (string $note): array => ['is' => 'note', 'note' => $note], $this->notes),
             ...array_map(static fn (string $note): array => ['is' => 'note', 'note' => $note, 'inDescription' => true], $this->paraphrased),
-            ...$limits,
+            ...($type['constraints'] ?? []),
             ...($this->format === null ? [] : [['is' => 'format', 'value' => $this->format]]),
         ];
 

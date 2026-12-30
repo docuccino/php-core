@@ -52,7 +52,7 @@ final readonly class TypeDeclaration
             ...($this->identity === null ? [] : ['namespace' => $this->namespace]),
             ...($this->view === null ? [] : ['view' => $this->view]),
             ...($this->component === $this->name ? [] : ['component' => $this->component]),
-            'schema' => (object) LiteralObjects::spelled($this->schema, sent: true),
+            'schema' => (object) LiteralObjects::sent($this->schema),
         ];
     }
 }
