@@ -41,6 +41,7 @@ final class DiagnosticDocs
         // `Docuccino::extend()`, and Configuration is where both are written up.
         'extension' => 'configuration',
         'examples' => 'recorded-examples',
+        'facts' => 'routes-operations-and-names',
         'inference' => 'the-engine-and-inference',
         'inferred-handler' => 'responses-recovered-from-your-code',
         'inferred-response' => 'responses-recovered-from-your-code',
