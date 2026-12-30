@@ -78,12 +78,8 @@ final class Hydrate
      */
     public static function stringMap(mixed $value): array
     {
-        if (! is_array($value)) {
-            return [];
-        }
-
         $out = [];
-        foreach ($value as $key => $item) {
+        foreach (self::mapOrNull($value) ?? [] as $key => $item) {
             if (is_string($item)) {
                 $out[(string) $key] = $item;
             }

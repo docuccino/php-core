@@ -25,7 +25,7 @@ use stdClass;
  * What cannot be read is left out and named in {@see problems()}, and reading never throws.
  * Its size is limited here, and what each type may spell by {@see TypeReader}.
  *
- * @phpstan-type Entry array{facts: array<array-key, Fact>, unread: list<string>, group: string|null, name: string|null, links: OperationLinks|null}
+ * @phpstan-type Entry array{facts: array<array-key, Fact>, unread: list<string>, group: string|null, name: string|null, links: OperationLinks|null, steps: list<array{workflow: string, step: array<string, mixed>}>}
  *
  * @internal
  */
@@ -218,6 +218,16 @@ final class FactsBundle
         $links = $operation['links'];
 
         return new OperationLinks($links->takes, [], $links->declared, $links->unreadable);
+    }
+
+    /**
+     * What the operation is a step of, and what each step says.
+     *
+     * @return list<array{workflow: string, step: array<string, mixed>}>
+     */
+    public function workflowSteps(string $method, string $path, ?string $host = null): array
+    {
+        return $this->operations[$method][$path][strtolower($host ?? '')]['steps'] ?? [];
     }
 
     /**
@@ -437,7 +447,7 @@ final class FactsBundle
             return;
         }
 
-        $this->reader->reportUnread($operation, ['method', 'path', 'host', 'name', 'handler', 'group', 'security', 'authorization', 'links', 'source', 'dependencies', 'facts'], $at);
+        $this->reader->reportUnread($operation, ['method', 'path', 'host', 'name', 'handler', 'group', 'security', 'authorization', 'links', 'workflowSteps', 'source', 'dependencies', 'facts'], $at);
 
         // Nothing is made of either yet.
         if (array_key_exists('source', $operation)) {
@@ -494,7 +504,7 @@ final class FactsBundle
 
         // One that cannot be told by its name may still be about the one its name would be without what is wrong with it.
         $meant = is_string($webhook['name'] ?? null) ? $name ?? trim((string) preg_replace('/[\x00-\x1F\x7F]/', '', $webhook['name'])) : null;
-        $read = $facts === null || $name === null || $method === null ? null : ['facts' => $facts, 'unread' => $unread, 'group' => null, 'name' => null, 'links' => null];
+        $read = $facts === null || $name === null || $method === null ? null : ['facts' => $facts, 'unread' => $unread, 'group' => null, 'name' => null, 'links' => null, 'steps' => []];
         $this->place('webhook', $webhook, $meant === null ? null : self::WEBHOOK.$meant, '', $read, $at);
     }
 
@@ -550,7 +560,8 @@ final class FactsBundle
 
         return ['facts' => $this->withPathsRequired($facts, $at.'.facts'), 'unread' => $unread, 'group' => $this->reader->optionalText($operation, 'group', $at),
             'name' => $this->reader->optionalText($operation, 'name', $at),
-            'links' => array_key_exists('links', $operation) ? OperationLinksReader::read($operation['links'], $at.'.links', $this->reader) : null];
+            'links' => array_key_exists('links', $operation) ? OperationLinksReader::read($operation['links'], $at.'.links', $this->reader) : null,
+            'steps' => array_key_exists('workflowSteps', $operation) ? WorkflowStepReader::read($operation['workflowSteps'], $at.'.workflowSteps', $this->reader) : []];
     }
 
     /**

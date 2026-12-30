@@ -14,6 +14,7 @@ use Docuccino\Core\Document\UirDocument;
 use Docuccino\Core\Draft\OperationDraft;
 use Docuccino\Core\Extensions\Context\DocumentConfig;
 use Docuccino\Core\Extensions\Context\RepresentationPolicy;
+use Docuccino\Core\Extensions\Context\RouteNotes;
 use Docuccino\Core\Extensions\Contracts\DocumentTransformer;
 use Docuccino\Core\Extensions\Contracts\RouteNoteCollector;
 use Docuccino\Core\Extensions\Schema\ComponentNames;
@@ -34,6 +35,8 @@ use Docuccino\Core\Patch\Contribution;
 use Docuccino\Core\SpecValidation\Finding;
 use Docuccino\Core\SpecValidation\Validator;
 use Docuccino\Core\Support\ReasonPhrase;
+use Docuccino\Core\Workflows\DeclaredSteps;
+use Docuccino\Core\Workflows\WorkflowAssembly;
 
 /**
  * Makes the finished document out of what was found in an application and the document's own settings: assembles
@@ -104,7 +107,7 @@ final readonly class DocumentCompiler
 
     /**
      * The same for a facts bundle (docs/design/multi-language.md §4), as the JSON an adapter sent, with its
-     * operations linked ({@see linking()}).
+     * operations joined ({@see joining()}).
      *
      * @param  list<OverlayDocument>  $overlays  this and the rest as {@see compile()} takes them
      * @param  list<DocumentTransformer>  $transformers
@@ -136,13 +139,20 @@ final readonly class DocumentCompiler
             if ($name !== null && $representation->operationId === 'route-name') {
                 $facts[] = new OperationFact(Contribution::fallback(), operationId: $name);
             }
+            $notes = new RouteNotes;
             $links = $bundle->links($method, $path, $host);
+            if ($links !== null) {
+                $notes->record(OperationLinks::CHANNEL, "{$method} {$path}", $links->toJson());
+            }
+            foreach ($bundle->workflowSteps($method, $path, $host) as ['workflow' => $workflow, 'step' => $step]) {
+                DeclaredSteps::record($notes, "{$method} {$path}", $workflow, $step);
+            }
             $fragments[] = new OperationFragment(
                 $path,
                 strtolower($method),
                 $this->operation($facts, $bundle, $components, $slots, $representation, $this->identity->operationId($documentId, $method, $path, $host)),
                 "{$method} {$host}{$path}",
-                notes: $links === null ? [] : [OperationLinks::CHANNEL => ["{$method} {$path}" => [$links->toJson()]]],
+                notes: $notes->all(),
             );
         }
         foreach ($bundle->webhooks() as ['name' => $name, 'method' => $method, 'facts' => $facts]) {
@@ -157,34 +167,34 @@ final readonly class DocumentCompiler
             help: 'Look there in what the adapter sent. It is misspelt, or this version of Docuccino does not read it.',
         ), $bundle->problems());
 
-        [$transformers, $collectors] = self::linking($transformers, $collectors);
+        [$transformers, $collectors] = self::joining($transformers, $collectors);
 
         return $this->compile($document, $fragments, $components, [...$bundle->diagnostics(), ...$unread], $content, $overlays, $transformers, $collectors, $meanwhile);
     }
 
     /**
-     * The same with what joins the links among them: a new one, after everything that writes the document and before
-     * the lints that close the list. A caller that places its own, as a transformer and a collector, keeps that one.
+     * The same with what joins the links and what puts the workflows together among them: a new one of each, after
+     * everything that writes the document and before the lints that close the list. A caller that places its own, as
+     * a transformer and a collector, keeps that one.
      *
      * @param  list<DocumentTransformer>  $transformers
      * @param  list<RouteNoteCollector>  $collectors
      * @return array{list<DocumentTransformer>, list<RouteNoteCollector>}
      */
-    private static function linking(array $transformers, array $collectors): array
+    private static function joining(array $transformers, array $collectors): array
     {
+        $joins = [ResponseLinkAssembly::class => new ResponseLinkAssembly, WorkflowAssembly::class => new WorkflowAssembly];
         $at = 0;
         foreach ($transformers as $index => $transformer) {
-            if ($transformer instanceof ResponseLinkAssembly) {
-                return [$transformers, $collectors];
-            }
+            unset($joins[$transformer::class]);
             if (! $transformer instanceof DocumentLint) {
                 $at = $index + 1;
             }
         }
 
-        $links = new ResponseLinkAssembly;
+        $joins = array_values($joins);
 
-        return [[...array_slice($transformers, 0, $at), $links, ...array_slice($transformers, $at)], [...$collectors, $links]];
+        return [[...array_slice($transformers, 0, $at), ...$joins, ...array_slice($transformers, $at)], [...$collectors, ...$joins]];
     }
 
     /**
@@ -272,7 +282,7 @@ final readonly class DocumentCompiler
 
         foreach ($collectors as $collector) {
             foreach ($fragment->notes[$collector->channel()] ?? [] as $key => $values) {
-                $collector->collect($key, $values);
+                $collector->collect((string) $key, $values);
             }
         }
     }

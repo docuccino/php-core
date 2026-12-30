@@ -9,7 +9,6 @@ use Docuccino\Core\Canonical\CanonicalJsonSerializer;
 use Docuccino\Core\Diagnostics\Diagnostic;
 use Docuccino\Core\Diagnostics\Severity;
 use Docuccino\Core\Document\UirDocument;
-use Docuccino\Core\Document\Workflow\StepParameter;
 use Docuccino\Core\Document\Workflow\Workflow;
 use Docuccino\Core\Document\Workflow\WorkflowStep;
 use Docuccino\Core\Emit\EmitOptions;
@@ -17,6 +16,8 @@ use Docuccino\Core\Emit\EmitReport;
 use Docuccino\Core\Emit\EmitResult;
 use Docuccino\Core\Emit\ReportingEmitter;
 use Docuccino\Core\Emit\YamlSerializer;
+use Docuccino\Core\Facts\LiteralObjects;
+use stdClass;
 
 /**
  * Emits the workflows a document declares as an Arazzo 1.1 description: one workflow per declaration,
@@ -173,7 +174,7 @@ final readonly class ArazzoEmitter implements ReportingEmitter
         }
 
         if ($workflow->inputs !== []) {
-            $out['inputs'] = $workflow->inputs;
+            $out['inputs'] = LiteralObjects::sent($workflow->inputs);
         }
 
         $out['steps'] = $steps;
@@ -185,7 +186,7 @@ final readonly class ArazzoEmitter implements ReportingEmitter
         }
 
         if ($outputs !== []) {
-            $out['outputs'] = $outputs;
+            $out['outputs'] = (object) $outputs;
         }
 
         return $out;
@@ -231,15 +232,19 @@ final readonly class ArazzoEmitter implements ReportingEmitter
 
         $out['operationId'] = $operationId;
 
-        if ($step->parameters !== []) {
-            $out['parameters'] = array_map(
-                static fn (StepParameter $parameter): array => [
-                    'name' => $parameter->name,
-                    'in' => $parameter->in,
-                    'value' => $parameter->value,
-                ],
-                $step->parameters,
-            );
+        $parameters = [];
+        foreach ($step->parameters as $parameter) {
+            if (! self::isParameterValue($parameter->value)) {
+                $diagnostics[] = self::unusableValue($parameter->name, $step->id, $workflow->id);
+
+                continue;
+            }
+
+            $parameters[] = ['name' => $parameter->name, 'in' => $parameter->in, 'value' => $parameter->value];
+        }
+
+        if ($parameters !== []) {
+            $out['parameters'] = $parameters;
         }
 
         if ($step->body !== null) {
@@ -263,10 +268,37 @@ final readonly class ArazzoEmitter implements ReportingEmitter
         }
 
         if ($outputs !== []) {
-            $out['outputs'] = $outputs;
+            $out['outputs'] = (object) $outputs;
         }
 
         return $out;
+    }
+
+    /** Whether Arazzo has a place for the value: anything but an object, unless that is a Selector Object. */
+    private static function isParameterValue(mixed $value): bool
+    {
+        if (! $value instanceof stdClass && (! is_array($value) || array_is_list($value))) {
+            return true;
+        }
+
+        $value = (array) $value;
+
+        return is_string($value['context'] ?? null) && is_string($value['selector'] ?? null) && isset($value['type']) && count($value) === 3;
+    }
+
+    private static function unusableValue(string $parameter, string $step, string $workflow): Diagnostic
+    {
+        return new Diagnostic(
+            severity: Severity::Warning,
+            code: 'arazzo.value-unusable',
+            message: sprintf(
+                'The step "%s" of the workflow "%s" passes an object as "%s", which Arazzo has no place for, so the parameter was left out of the description.',
+                $step,
+                $workflow,
+                $parameter,
+            ),
+            help: 'Pass a string, a number, a boolean, a list or a runtime expression. A parameter sent as an object can be an input of the workflow, passed as `$inputs.<name>`.',
+        );
     }
 
     /**

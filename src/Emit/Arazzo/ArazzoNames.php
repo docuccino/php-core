@@ -45,6 +45,8 @@ final class ArazzoNames
         $refused = [];
 
         foreach ($outputs as $name => $expression) {
+            // PHP makes a key that is written as a number one.
+            $name = (string) $name;
             if (self::isOutput($name)) {
                 $kept[$name] = $expression;
             } else {
