@@ -528,7 +528,7 @@ final readonly class DocumentConfig
      */
     public function documentSecurity(): ?array
     {
-        return Hydrate::listOfMaps($this->security['document'] ?? null);
+        return self::requirements($this->security['document'] ?? null);
     }
 
     /**
@@ -539,7 +539,41 @@ final readonly class DocumentConfig
      */
     public function defaultSecurity(): ?array
     {
-        return Hydrate::listOfMaps($this->security['default'] ?? null);
+        return self::requirements($this->security['default'] ?? null);
+    }
+
+    /**
+     * A setting's requirements, however the author wrapped them: a requirement or a scheme's name may stand
+     * without its list, and a scheme without its scopes. What is no requirement is kept as a name nothing defines, which the document's audit
+     * reports, since dropping it would publish that anybody may call.
+     *
+     * @return list<array<string, mixed>>|null
+     */
+    private static function requirements(mixed $value): ?array
+    {
+        if ($value === null || $value === false) {
+            return null;
+        }
+
+        /** @var list<array<string, mixed>> $requirements */
+        $requirements = array_map(static function (mixed $item): array {
+            if (is_array($item) && array_is_list($item)) {
+                return $item; // Empty, or a list in place of a requirement, which the schema check locates.
+            }
+
+            $requirement = [];
+            foreach (is_array($item) ? $item : [$item] as $name => $scopes) {
+                if (is_string($name)) {
+                    $requirement[$name] = (array) $scopes;
+                } else {
+                    $requirement[is_string($scopes) ? $scopes : get_debug_type($scopes)] = [];
+                }
+            }
+
+            return $requirement;
+        }, is_array($value) && array_is_list($value) ? $value : [$value]);
+
+        return $requirements;
     }
 
     /**
