@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Docuccino\Core\Facts;
 
 use Docuccino\Core\Contract\Pointer;
+use Docuccino\Core\Draft\DescriptionAppender;
 use Docuccino\Core\Draft\SchemaKeywords;
 use Docuccino\Core\Extensions\Schema\ComponentNames;
 use Docuccino\Core\Extensions\Schema\EnumDecoration;
@@ -92,15 +93,16 @@ final class FactType
 
     /**
      * The schema a type publishes, or null where any of it was not read: that may be that it takes more, such as null.
+     * What only says less without a part of it stands.
      *
      * @return array<string, mixed>|null
      */
     public static function whole(mixed $type, string $at, ValueReader $reader): ?array
     {
-        $problems = count($reader->problems());
+        $losses = $reader->losses();
         $schema = self::read($type, $at, $reader);
 
-        return count($reader->problems()) > $problems ? null : $schema;
+        return $reader->losses() > $losses ? null : $schema;
     }
 
     /**
@@ -183,7 +185,7 @@ final class FactType
         }
 
         return match (true) {
-            is_string($schema['$ref'] ?? null) => ['kind' => 'ref', 'type' => Pointer::unescape(substr($schema['$ref'], strlen(TypeReferences::to(''))))],
+            is_string($schema['$ref'] ?? null) => ['kind' => 'ref', 'type' => TypeReferences::keyOf($schema['$ref'])],
             is_array($schema['anyOf'] ?? null) => self::among('union', $schema['anyOf']),
             is_array($schema['allOf'] ?? null) => self::among('intersection', $schema['allOf']),
             $type === 'null' => ['kind' => 'null'],
@@ -300,7 +302,7 @@ final class FactType
                 ? self::holding($inner($type['value'] ?? null, $at.'.value'), 'object', 'additionalProperties')
                 : null,
             'union', 'intersection' => self::combined($kind, $reader->items($type['members'] ?? null, $at.'.members', $inner), $at.'.members', $reader),
-            'object' => self::fields($type['fields'] ?? null, $at.'.fields', $reader, $inner),
+            'object' => FieldReader::object($type['fields'] ?? null, $at.'.fields', $reader, $inner),
             'ref' => self::reference($type, $at, $reader),
             'unknown' => [],
         };
@@ -350,14 +352,12 @@ final class FactType
      */
     private static function limited(?array $items, array $type, string $at, ValueReader $reader): ?array
     {
-        $constraints = array_key_exists('itemConstraints', $type) ? $reader->list($type['itemConstraints'], $at.'.itemConstraints') : [];
-        foreach ($constraints as $index => $item) {
-            $where = "{$at}.itemConstraints[{$index}]";
-            $constraint = $reader->object($item, $where);
-            $items = $items === null || $constraint === null ? $items : self::constrained($items, $constraint, $where, $reader);
-        }
+        return $items === null ? null : $reader->sayingLess(static function () use ($items, $type, $at, $reader): array {
+            ['schema' => $items, 'format' => $format, 'notes' => $notes, 'paraphrased' => $paraphrased] = FieldReader::limited($items, $type, 'itemConstraints', $at, $reader);
+            $note = array_reduce([...$notes, ...$paraphrased], DescriptionAppender::joined(...));
 
-        return $items;
+            return $items + ($format === null ? [] : ['format' => $format]) + ($note === null ? [] : ['description' => $note]);
+        });
     }
 
     /** @param  array<string, mixed>|null  $key */
@@ -407,49 +407,6 @@ final class FactType
     }
 
     /**
-     * @param  callable(mixed, string): (array<string, mixed>|null)  $inner
-     * @return array<string, mixed>|null
-     */
-    private static function fields(mixed $value, string $at, ValueReader $reader, callable $inner): ?array
-    {
-        $required = [];
-        $properties = [];
-        $read = $reader->items($value, $at, static function (mixed $sent, string $at) use ($reader, $inner, &$required, &$properties): ?true {
-            $field = $reader->object($sent, $at);
-            // A member that is not read may say the field takes more, as `nullable` would.
-            if ($field === null || ! $reader->reportUnread($field, ['name', 'type', 'presence', 'description', 'source'], $at)) {
-                return null;
-            }
-
-            $name = $reader->text($field, 'name', $at);
-            $type = $inner($field['type'] ?? null, $at.'.type');
-            $presence = $reader->oneOf($field, 'presence', ['required', 'optional', 'unknown'], $at);
-            if ($name === null || $type === null || $presence === null) {
-                return null;
-            }
-            if (isset($properties[$name])) {
-                $reader->report($at.'.name', 'is the name of a second field');
-
-                return null;
-            }
-
-            $description = $reader->optionalProse($field, 'description', $at);
-            $properties[$name] = [...$type, ...($description === null ? [] : ['description' => $description])];
-            if ($presence === 'required') {
-                $required[] = $name;
-            }
-
-            return true;
-        });
-
-        return $read === null ? null : [
-            'type' => 'object',
-            ...($properties === [] ? [] : ['properties' => $properties]),
-            ...($required === [] ? [] : ['required' => $required]),
-        ];
-    }
-
-    /**
      * @param  array<array-key, mixed>  $type
      * @return array<string, mixed>|null
      */
@@ -472,7 +429,7 @@ final class FactType
         $is = $constraint['is'] ?? null;
         $keyword = $is === 'oneOf' ? 'enum' : $is;
         if (! is_string($keyword) || $is === 'enum' || ! self::isConstraint($keyword)) {
-            $reader->report($at, 'is not a constraint this reads');
+            $reader->reportLimit($at, 'is not a constraint this reads');
 
             return $schema;
         }
@@ -481,7 +438,7 @@ final class FactType
         $types = array_filter((array) ($schema['type'] ?? []), is_string(...));
         $about = SchemaKeywords::typesOf($keyword);
         if ($types === [] || ($about !== null && array_intersect($about, $types) === []) || ! self::holds($keyword, $value, $types, $schema)) {
-            $reader->report($at, 'is not a constraint this reads');
+            $reader->reportLimit($at, 'is not a constraint this reads');
 
             return $schema;
         }
@@ -493,7 +450,7 @@ final class FactType
             return $schema;
         }
         if (array_key_exists($keyword, $schema)) {
-            $reader->report($at, 'states a second `'.($is === 'oneOf' ? 'oneOf' : $keyword).'`, so the first stands');
+            $reader->reportLimit($at, 'states a second `'.($is === 'oneOf' ? 'oneOf' : $keyword).'`, so the first stands');
 
             return $schema;
         }
@@ -504,24 +461,41 @@ final class FactType
     }
 
     /**
-     * Whether a value is one the type and its limits accept. A `format` says no more than what the text is for.
+     * Whether a value is one the type and its limits accept. A `format` says no more than what the text is for, and what
+     * another type takes is not known here, so anything is let through where one is named.
      *
      * @param  array<array-key, mixed>  $schema
+     * @param  bool  $isLiteral  whether it may refuse what a part of it accepts, so only the items of a list are followed
      */
-    public static function accepts(array $schema, mixed $value): bool
+    public static function accepts(array $schema, mixed $value, bool $isLiteral = false): bool
     {
-        return FieldExample::rejection(self::limits($schema), $value) === null;
+        $limits = self::limits($schema, $isLiteral);
+        $sent = json_encode($value, JSON_PRESERVE_ZERO_FRACTION);
+
+        return $limits === [] || ($sent !== false && FieldExample::rejection($limits, json_decode($sent)) === null);
     }
 
     /**
      * @param  array<array-key, mixed>  $schema
      * @return array<string, mixed>
      */
-    private static function limits(array $schema): array
+    private static function limits(array $schema, bool $isLiteral): array
     {
-        $limits = array_filter(Arr::stringKeyed($schema), static fn (string $keyword): bool => $keyword === 'type' || self::isConstraint($keyword), ARRAY_FILTER_USE_KEY);
+        $each = static fn (mixed $inner): mixed => is_array($inner) ? (object) self::limits($inner, $isLiteral) : $inner;
+        $limits = [];
+        foreach (Arr::stringKeyed($schema) as $keyword => $value) {
+            $position = $isLiteral && $keyword !== 'items' ? null : SchemaKeywords::positionOf($keyword);
+            if ($position === SchemaKeywords::POSITION_SCHEMA) {
+                $limits[$keyword] = $each($value);
+            } elseif ($position !== null && is_array($value)) {
+                $members = array_map($each, $value);
+                $limits[$keyword] = $position === SchemaKeywords::POSITION_SCHEMA_MAP ? (object) $members : $members;
+            } elseif (in_array($keyword, ['type', 'const', 'required'], true) || self::isConstraint($keyword)) {
+                $limits[$keyword] = $value;
+            }
+        }
 
-        return is_array($schema['items'] ?? null) ? [...$limits, 'items' => (object) self::limits($schema['items'])] : $limits;
+        return $limits;
     }
 
     /**

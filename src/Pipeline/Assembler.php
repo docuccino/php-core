@@ -671,7 +671,7 @@ final class Assembler
         $sources = [];
 
         foreach ($components->schemaIds() as $publishedId) {
-            $sources[$this->identity->namedSchemaId($publishedId)] = $publishedId;
+            $sources[$components->namedNodeId($publishedId, $this->identity)] = $publishedId;
         }
 
         return $sources;

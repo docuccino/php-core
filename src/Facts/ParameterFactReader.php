@@ -79,33 +79,7 @@ final class ParameterFactReader
             $reader->report($at.'.defaultUnchecked', 'is read of a whole parameter alone');
         }
 
-        $constraints = array_key_exists('constraints', $fact) ? $reader->list($fact['constraints'], $at.'.constraints') : [];
-        $notes = [];
-        $paraphrased = [];
-        $format = null;
-        foreach ($constraints as $index => $item) {
-            $where = "{$at}.constraints[{$index}]";
-            $constraint = $reader->object($item, $where);
-            if ($constraint === null) {
-                continue;
-            }
-
-            $is = $constraint['is'] ?? null;
-            if ($is === 'note' && is_string($constraint['note'] ?? null) && preg_match('/\S/u', $constraint['note']) === 1) {
-                $reader->reportUnread($constraint, ['is', 'note', 'inDescription'], $where);
-                if ($reader->flag($constraint, 'inDescription', $where) === true) {
-                    $paraphrased[] = $constraint['note'];
-                } else {
-                    $notes[] = $constraint['note'];
-                }
-            } elseif ($is === 'format' && $format === null) {
-                $reader->reportUnread($constraint, ['is', 'value'], $where);
-                // Empty is one an author can declare, and it is published over what was found.
-                $format = ($constraint['value'] ?? null) === '' ? '' : $reader->text($constraint, 'value', $where);
-            } else {
-                $schema = FactType::constrained($schema ?? [], $constraint, $where, $reader);
-            }
-        }
+        ['schema' => $schema, 'format' => $format, 'notes' => $notes, 'paraphrased' => $paraphrased] = FieldReader::limited($schema ?? [], $fact, 'constraints', $at, $reader);
 
         return new ParameterFact(
             in: $in,
@@ -115,9 +89,9 @@ final class ParameterFactReader
             by: $by,
             description: $reader->optionalProse($fact, 'description', $at),
             notes: $notes,
-            default: self::default($fact, $schema ?? [], $by->layer === Layer::Attribute, $held, $at, $reader),
+            default: self::default($fact, $schema, $by->layer === Layer::Attribute, $held, $at, $reader),
             format: $format,
-            example: self::example($fact, $at, $reader),
+            example: FieldReader::example($fact, $at, $reader),
             paraphrased: $paraphrased,
             bracketed: self::sent($fact, 'keys', 'brackets', $in, $at, $reader),
             binding: self::binding($fact, $in, $at, $reader),
@@ -141,33 +115,22 @@ final class ParameterFactReader
             return null;
         }
 
-        if ($fact['default'] === null || (! $declared && SchemaKeywords::survivor($schema, 'default', $fact['default']) === null)) {
+        $isLiteral = array_key_exists('schema', $fact);
+        // Its own limits are for later, as an unchecked default past them is published in words.
+        $type = array_filter($schema, static fn (string $keyword): bool => ! FactType::isConstraint($keyword), ARRAY_FILTER_USE_KEY);
+        if ($fact['default'] === null || (! $declared && (SchemaKeywords::survivor($schema, 'default', $fact['default']) === null
+            || (! $isLiteral && ! FactType::accepts($type, $fact['default']))))) {
             $reader->report($at.'.default', 'is no value of the type');
 
             return null;
         }
-        if ($held && ! FactType::accepts($schema, $fact['default'])) {
+        if ($held && ! FactType::accepts($schema, $fact['default'], $isLiteral)) {
             $reader->report($at.'.default', 'is past the limits of the type');
 
             return null;
         }
 
         return $fact['default'];
-    }
-
-    /** @param  array<array-key, mixed>  $fact */
-    private static function example(array $fact, string $at, ValueReader $reader): mixed
-    {
-        $examples = array_key_exists('examples', $fact) ? $reader->list($fact['examples'], $at.'.examples') : [];
-        if (count($examples) > 1) {
-            $reader->report($at.'.examples', 'has more than one, and only the first is read');
-        }
-
-        if ($examples !== [] && $examples[0] === null) {
-            $reader->report($at.'.examples[0]', 'is null, which cannot be published here');
-        }
-
-        return $examples[0] ?? null;
     }
 
     /**

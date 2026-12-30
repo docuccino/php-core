@@ -60,6 +60,14 @@ final class ComponentRegistry
     private array $declaredNamespaces = [];
 
     /**
+     * The identities that are one instance of a generic type each: the identity they share, what the arguments count
+     * as, and the longer names to try.
+     *
+     * @var array<string, array{of: string, counted: list<string>, longer: list<string>}> by schemaId
+     */
+    private array $instances = [];
+
+    /**
      * The first suffix {@see declareSchema()} has not yet tried for a name, so filing many under one does not
      * count up from 2 for each. Forgotten whenever a slot is freed.
      *
@@ -295,11 +303,23 @@ final class ComponentRegistry
         foreach (array_keys($this->schemas) as $key) {
             $slot = (string) $key;
             $ids[$slot] = isset($this->schemaIds[$slot])
-                ? $identity->namedSchemaId($this->schemaIds[$slot])
+                ? $this->namedNodeId($this->schemaIds[$slot], $identity)
                 : $identity->componentSchemaId($this->schemaBases[$slot] ?? $slot, $bodies[$slot]);
         }
 
         return $ids;
+    }
+
+    /**
+     * The node id of a schema with an identity. An instance of a generic type hashes its arguments too.
+     *
+     * @internal
+     */
+    public function namedNodeId(string $schemaId, IdentityGenerator $identity): string
+    {
+        ['of' => $of, 'counted' => $counted] = $this->instances[$schemaId] ?? ['of' => $schemaId, 'counted' => []];
+
+        return $identity->namedSchemaId($of, $counted);
     }
 
     /**
@@ -310,8 +330,9 @@ final class ComponentRegistry
      *
      * @param  array<string, mixed>  $schema
      * @param  list<string>  $namespace
+     * @param  array{of: string, counted: list<string>, longer: list<string>}|null  $instance  as {@see $instances} has it
      */
-    public function declareSchema(string $slot, string $base, array $schema, ?string $schemaId, array $namespace): string
+    public function declareSchema(string $slot, string $base, array $schema, ?string $schemaId, array $namespace, ?array $instance = null): string
     {
         $this->revision++;
 
@@ -325,6 +346,9 @@ final class ComponentRegistry
         $this->store($slot, self::sanitize($base), $schema, $schemaId);
         if ($schemaId !== null) {
             $this->declaredNamespaces[$schemaId] = $namespace;
+            if ($instance !== null) {
+                $this->instances[$schemaId] = $instance;
+            }
         }
 
         return $slot;
@@ -450,6 +474,7 @@ final class ComponentRegistry
                 'identity' => $identity,
                 'namespace' => $this->namespaceOf($identity),
                 'content' => $identity === null ? Json::stable($bodies[$slot]) : '',
+                'longer' => $this->instances[$identity ?? '']['longer'] ?? [],
             ];
         }
 

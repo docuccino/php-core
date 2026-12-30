@@ -127,11 +127,14 @@ final readonly class DocumentCompiler
         $documentId = $this->identity->documentId($document->key);
 
         $fragments = [];
-        foreach ($bundle->operations() as ['method' => $method, 'path' => $path, 'host' => $host, 'facts' => $facts]) {
+        foreach ($bundle->operations() as ['method' => $method, 'path' => $path, 'host' => $host, 'name' => $name, 'facts' => $facts]) {
             $group = $document->tagDefaultStrategy() === 'controller' ? $bundle->group($method, $path, $host) : null;
             if ($group !== null) {
                 // Last and lowest, so any tags the adapter stated stand.
                 $facts[] = new OperationFact(Contribution::fallback(), tags: [$document->mapTag($group)]);
+            }
+            if ($name !== null && $representation->operationId === 'route-name') {
+                $facts[] = new OperationFact(Contribution::fallback(), operationId: $name);
             }
             $links = $bundle->links($method, $path, $host);
             $fragments[] = new OperationFragment(

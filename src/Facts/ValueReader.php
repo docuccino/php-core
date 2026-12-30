@@ -48,6 +48,10 @@ final class ValueReader
 
     private int $unlisted = 0;
 
+    private int $harmless = 0;
+
+    private int $limits = 0;
+
     /**
      * What was left out and where, each safe to print.
      *
@@ -56,6 +60,29 @@ final class ValueReader
     public function problems(): array
     {
         return $this->unlisted === 0 ? $this->problems : [...$this->problems, "bundle has {$this->unlisted} more problems, which are not listed."];
+    }
+
+    /** How many of the problems there are may mean that something takes more than was read of it. */
+    public function losses(): int
+    {
+        return count($this->problems) + $this->unlisted - $this->harmless;
+    }
+
+    /**
+     * What `$read` answers, where whatever it cannot read only means that less is said.
+     *
+     * @template T
+     *
+     * @param  callable(): T  $read
+     * @return T
+     */
+    public function sayingLess(callable $read): mixed
+    {
+        $losses = $this->losses();
+        $answer = $read();
+        $this->harmless += $this->losses() - $losses;
+
+        return $answer;
     }
 
     /**
@@ -114,14 +141,8 @@ final class ValueReader
     public function source(mixed $value, string $at): ?Source
     {
         $source = $this->object($value, $at);
-        $file = $source === null ? null : $this->text($source, 'file', $at);
+        $file = $source === null ? null : $this->file($source['file'] ?? null, $at.'.file');
         if ($source === null || $file === null) {
-            return null;
-        }
-
-        if (preg_match(self::OUTSIDE_PROJECT, str_replace('\\', '/', $file)) !== 0) {
-            $this->report($at.'.file', 'is not a path inside the project');
-
             return null;
         }
 
@@ -146,6 +167,19 @@ final class ValueReader
         $this->reportUnread($source, ['file', 'line', 'symbol'], $at);
 
         return new Source($file, is_int($line) ? $line : null, $symbol);
+    }
+
+    /** A path inside the project. */
+    public function file(mixed $value, string $at): ?string
+    {
+        $file = $this->textAt($value, $at);
+        if ($file !== null && preg_match(self::OUTSIDE_PROJECT, str_replace('\\', '/', $file)) !== 0) {
+            $this->report($at, 'is not a path inside the project');
+
+            return null;
+        }
+
+        return $file;
     }
 
     /**
@@ -348,6 +382,19 @@ final class ValueReader
         }
 
         return $all;
+    }
+
+    /** Reports a limit on a value that cannot be read, which {@see unreadLimits()} counts. */
+    public function reportLimit(string $at, string $problem): void
+    {
+        $this->limits++;
+        $this->report($at, $problem);
+    }
+
+    /** How many limits could not be read. What has one takes less than is known of it. */
+    public function unreadLimits(): int
+    {
+        return $this->limits;
     }
 
     public function report(string $at, string $problem): void

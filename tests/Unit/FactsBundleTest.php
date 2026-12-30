@@ -203,6 +203,8 @@ it('refuses a bundle it cannot read at all', function (string $json, string $pro
     'bytes that are not text' => ["{\"facts\": \"\xFF\"}", 'bundle is not JSON, or is nested too deeply to read.'],
     'a member name PHP cannot hold' => ['{"\u0000a": 1}', 'bundle is not JSON, or is nested too deeply to read.'],
     'absurd nesting' => [str_repeat('[', 100_000).str_repeat(']', 100_000), 'bundle is not JSON, or is nested too deeply to read.'],
+    'a number PHP reads as infinite' => ['{"facts": "0.1", "types": {"a": {"schema": {"enum": [1, 1e999]}}}, "operations": []}', 'bundle.types.a.schema.enum[1] is a number too large to be written, so nothing is read.'],
+    'one below nothing, by a number' => ['{"facts": "0.1", "operations": [{"facts": [{"examples": [{"0": -1e999}]}]}]}', 'bundle.operations[0].facts[0].examples[0].0 is a number too large to be written, so nothing is read.'],
     'a list' => ['[]', 'bundle is not an object.'],
     'a word' => ['"0.1"', 'bundle is not an object.'],
     'an empty object' => ['{}', 'bundle.facts is not a version this reads, which is 0.x.'],

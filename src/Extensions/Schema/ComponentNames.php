@@ -14,9 +14,10 @@ use stdClass;
  * Decides the name every component is published under, and reads and rewrites the `$ref`s pointing at them:
  * a function of the claims contesting a name and never of the order they were met (design §2 "Component
  * naming"). A claim's `namespace` is its type's, outermost first and already split; segments that collide
- * once sanitised tie and climb the ladder.
+ * once sanitised tie and climb the ladder. `longer` is what else to ask for before its namespace says anything,
+ * shortest first: an instance of a generic type shares that namespace, and only its arguments tell it apart.
  *
- * @phpstan-type Claim array{base: string, identity: string|null, namespace: list<string>, content: string}
+ * @phpstan-type Claim array{base: string, identity: string|null, namespace: list<string>, content: string, longer?: list<string>}
  *
  * @internal
  */
@@ -116,7 +117,7 @@ final class ComponentNames
     }
 
     /**
-     * The names one claim will propose, in order: what it asked for, then each further segment of its
+     * The names one claim will propose, in order: what it asked for, then what is longer, then each further segment of its
      * namespace, innermost first, then the hash rung — which is unique per claim, so the ladder always
      * ends somewhere nobody else can be.
      *
@@ -128,6 +129,9 @@ final class ComponentNames
         $stem = self::stem($claim['base'], $claim['identity']);
 
         $rungs = [$stem];
+        foreach ($claim['longer'] ?? [] as $longer) {
+            $rungs[] = self::stem($longer, $claim['identity']);
+        }
 
         for ($depth = 1; $depth <= count($claim['namespace']); $depth++) {
             $rungs[] = self::sanitize(implode('', array_slice($claim['namespace'], -$depth)).$stem);

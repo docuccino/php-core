@@ -68,10 +68,16 @@ it('publishes everything it was sent', function () use ($sent, $settings, $compi
         ->and($list['responses']['401'])->toBe($create['responses']['401'])->toHaveKey('$ref')
         ->and($create['requestBody']['content']['application/json']['schema'])->toBe($schema('NewTicket'))
         ->and($create['responses']['422']['content']['application/problem+json']['schema'])->toBe($schema('Problem'))
-        ->and($document['paths']['/tickets/{id}']['get'])->not->toHaveKey('security')
+        ->and($document['paths']['/tickets/{id}']['get'])->toHaveKey('operationId', 'getTicket')->not->toHaveKey('security')
         ->and($document['webhooks']['ticket.closed']['post']['requestBody']['content']['application/json']['schema'])->toBe($schema('Ticket'))
         ->and(array_keys($document['components']['schemas']))->toBe(['NewTicket', 'Problem', 'Status', 'Ticket', 'TicketPage'])
         ->and($document['components']['schemas']['TicketPage']['properties']['data'])->toBe(['type' => 'array', 'items' => $schema('Ticket')])
+        ->and($document['components']['schemas']['NewTicket']['properties'])->toEqual([
+            'subject' => ['type' => 'string', 'minLength' => 5, 'description' => 'Says what is wrong, and not only that something is.', 'example' => 'The invoice for May is missing'],
+            'reference' => ['type' => ['string', 'null'], 'maxLength' => 40],
+            'urgent' => ['type' => 'boolean', 'default' => false],
+            'tags' => ['type' => 'array', 'items' => ['type' => 'string']],
+        ])
         ->and($document['components']['schemas']['Status']['enum'])->toBe(['open', 'closed'])
         ->and($document['components']['securitySchemes'])->toBe(['bearerAuth' => ['scheme' => 'bearer', 'type' => 'http']]);
 });
@@ -99,6 +105,56 @@ it('keeps the tags an adapter states over the group it sends', function () use (
     $document = $compile($sent($operation([$tagged, $answer], ['group' => 'Group'])), $settings())->document->toArray();
 
     expect($document['paths']['/a']['get']['tags'])->toBe(['Stated']);
+});
+
+/** What an operation is called may not turn on what another is, so one name twice is reported and not told apart. */
+it('calls an operation by its name where no fact says what to call it', function (array $operations, array $ids, int $duplicates = 0, string $setting = 'route-name') use ($sent, $settings, $compile, $answer): void {
+    $operations = array_map(static function (array $operation) use ($answer): array {
+        [$method, $path, $name, $id] = [...$operation, null, null];
+        $stated = $id === null ? [] : [['fact' => 'operation', 'affects' => 'operation', 'producer' => 'fallback', 'layer' => 'fallback', 'operationId' => $id]];
+
+        return ['method' => $method, 'path' => $path, ...($name === null ? [] : ['name' => $name]), 'security' => [], 'authorization' => [], 'facts' => [$answer, ...$stated]];
+    }, $operations);
+    $result = $compile($sent(['operations' => $operations]), $settings(representation: ['operation_id' => $setting]));
+    $paths = $result->document->toArray()['paths'];
+
+    expect(array_map(static fn (array $operation): ?string => $paths[$operation['path']][strtolower($operation['method'])]['operationId'] ?? null, $operations))->toBe($ids)
+        ->and(array_count_values(array_column(array_map(static fn ($diagnostic): array => $diagnostic->toArray(), $result->diagnostics), 'code'))['route.duplicate-operation-id'] ?? 0)->toBe($duplicates);
+})->with([
+    'a name' => [[['GET', '/a', 'a.index']], ['a.index']],
+    'no name' => [[['GET', '/a']], [null]],
+    'an id of its own beside the name' => [[['GET', '/a', 'a.index', 'listAs']], ['listAs']],
+    'one route of two methods' => [[['PUT', '/a', 'a.update'], ['PATCH', '/a', 'a.update']], ['a.update', 'a.update'], 1],
+    'one of the two with an id' => [[['PUT', '/a', 'a.update'], ['PATCH', '/a', 'a.update', 'patchA']], ['a.update', 'patchA']],
+    'one name on two paths' => [[['GET', '/a', 'a'], ['GET', '/b', 'a']], ['a', 'a'], 1],
+    'a document that calls them something else' => [[['GET', '/a', 'a.index']], [null], 0, 'controller-method'],
+]);
+
+it('reports where an operation was read from if that is nowhere in the project, and publishes it', function (array $more, string $problem) use ($sent, $settings, $compile, $operation, $answer): void {
+    $result = $compile($sent($operation([$answer], $more)), $settings());
+
+    expect($result->document->toArray()['paths'])->toHaveKey('/a')
+        ->and(array_column(array_filter(array_map(static fn ($diagnostic): array => $diagnostic->toArray(), $result->diagnostics), static fn (array $diagnostic): bool => $diagnostic['code'] === 'facts.unread'), 'message'))->toBe(['operations[0].'.$problem.'.']);
+})->with([
+    'a source that is no object' => [['source' => 'junk'], 'source is not an object'],
+    'a source outside the project' => [['source' => ['file' => '/abs']], 'source.file is not a path inside the project'],
+    'dependencies that are no list' => [['dependencies' => 'a.go'], 'dependencies is not a list'],
+    'a dependency that is no path' => [['dependencies' => ['a.go', 5]], 'dependencies[1] is not text without control characters'],
+    'a dependency outside the project' => [['dependencies' => ['/etc/x']], 'dependencies[0] is not a path inside the project'],
+]);
+
+it('publishes an instance of a generic type, and no type that is only an argument of one', function () use ($sent, $settings, $compile, $operation, $answer): void {
+    $type = static fn (string $name, array $more = []): array => ['identity' => 'go:'.$name, 'name' => $name, 'namespace' => ['App'], 'fields' => [], ...$more];
+    $result = $compile($sent([
+        'types' => ['Post' => $type('Post'), 'Key' => $type('Key', ['arguments' => [['kind' => 'ref', 'type' => 'Post']]])],
+        'webhooks' => [],
+        ...$operation([[...$answer, 'mediaType' => 'application/json', 'type' => ['kind' => 'ref', 'type' => 'Key']]]),
+    ]), $settings());
+    $schemas = $result->document->toArray()['components']['schemas'];
+
+    expect(array_keys($schemas))->toBe(['PostKey'])
+        // What says where a component came from has to know it by the id it is published with.
+        ->and(array_keys($result->schemaSources))->toBe([$schemas['PostKey']['x-docuccino']['id']]);
 });
 
 it('leaves out an operation it cannot be sure of, and says so', function () use ($sent, $settings, $compile, $operation, $answer): void {

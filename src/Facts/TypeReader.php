@@ -43,7 +43,6 @@ final class TypeReader
     public static function read(mixed $value, ValueReader $reader, string $enumNaming = RepresentationPolicy::DEFAULT_ENUM_NAMING): array
     {
         $types = [];
-        $ids = [];
         $members = $reader->object($value, 'types') ?? [];
         if (count($members) > self::MAX_TYPES) {
             $reader->report('types', 'has more than '.self::MAX_TYPES.' of them, so none is read');
@@ -60,18 +59,12 @@ final class TypeReader
             }
 
             $type = self::type($declaration, "types.{$key}", $reader, $enumNaming);
-            $id = $type?->id();
-            if ($id !== null && isset($ids[$id])) {
-                $reader->report("types.{$key}", "has the identity and view of types.{$ids[$id]}, which stands");
-            } elseif ($type !== null) {
+            if ($type !== null) {
                 $types[$key] = $type;
-                if ($id !== null) {
-                    $ids[$id] = $key;
-                }
             }
         }
 
-        return $types;
+        return TypeArguments::resolved($types, $reader);
     }
 
     /**
@@ -106,13 +99,6 @@ final class TypeReader
             return null;
         }
 
-        // They tell two instances apart, so without them one would be published for the other.
-        if (array_key_exists('arguments', $type)) {
-            $reader->report($at, 'has `arguments`, which is not read, so the type is left out');
-
-            return null;
-        }
-
         $forms = array_intersect_key(array_flip(self::FORMS), $type);
         if (count($forms) > 1) {
             $reader->report($at, 'has `'.implode('` and `', array_keys($forms)).'`, which may say different things, so the type is left out');
@@ -121,10 +107,14 @@ final class TypeReader
         }
 
         $identified = array_key_exists('identity', $type);
-        $allRead = $reader->reportUnread($type, ['name', 'component', 'description', ...self::FORMS, ...($identified ? ['identity', 'namespace', 'view'] : [])], $at);
+        $allRead = $reader->reportUnread($type, ['name', 'component', 'description', 'source', ...self::FORMS, ...($identified ? ['identity', 'namespace', 'view', 'arguments'] : [])], $at);
         // It may say the type takes more, as `nullable` would. A literal schema already says all it takes.
         if (! $allRead && ! array_key_exists('schema', $type)) {
             return null;
+        }
+
+        if (array_key_exists('source', $type)) {
+            $reader->source($type['source'], $at.'.source');
         }
 
         $texts = ['name' => $reader->spelling($type['name'] ?? null, $at.'.name')];
@@ -147,7 +137,35 @@ final class TypeReader
             return null;
         }
 
-        return new TypeDeclaration($texts['name'], $schema, $identity, $namespace, $texts['view'] ?? null, $texts['component'] ?? null);
+        // They tell two instances apart, so without them one would be published for the other.
+        $arguments = $identified && array_key_exists('arguments', $type) ? self::arguments($type['arguments'], $at.'.arguments', $reader) : [];
+        if ($arguments === null) {
+            return null;
+        }
+        if ($arguments !== [] && isset($texts['component'])) {
+            $reader->report($at.'.component', 'is not read beside `arguments`, which make the name');
+        }
+
+        return new TypeDeclaration($texts['name'], $schema, $identity, $namespace, $texts['view'] ?? null, $texts['component'] ?? null, $arguments);
+    }
+
+    /**
+     * The schemas of some type arguments, or null where one takes more or less than is read of it: it would count as
+     * another.
+     *
+     * @return list<array<string, mixed>>|null
+     */
+    private static function arguments(mixed $value, string $at, ValueReader $reader): ?array
+    {
+        [$losses, $limits] = [$reader->losses(), $reader->unreadLimits()];
+        $arguments = $reader->items($value, $at, static fn (mixed $sent, string $at): ?array => FactType::read($sent, $at, $reader));
+        if ($arguments === []) {
+            $reader->report($at, 'is empty, so the type is read as one that has none');
+
+            return [];
+        }
+
+        return $reader->losses() > $losses || $reader->unreadLimits() > $limits ? null : $arguments;
     }
 
     /**
@@ -316,7 +334,7 @@ final class TypeReader
     }
 
     /** @param  array<array-key, mixed>  $value */
-    private static function nestsPast(array $value, int $levels): bool
+    public static function nestsPast(array $value, int $levels): bool
     {
         if ($levels === 0) {
             return true;

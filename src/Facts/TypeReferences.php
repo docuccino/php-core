@@ -27,6 +27,12 @@ final class TypeReferences
         return self::PREFIX.Pointer::escape($key);
     }
 
+    /** The key of the type a reference names. */
+    public static function keyOf(string $reference): string
+    {
+        return Pointer::unescape(substr($reference, strlen(self::PREFIX)));
+    }
+
     /**
      * What a schema says that cannot be resolved, or null.
      *

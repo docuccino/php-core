@@ -25,6 +25,8 @@ use stdClass;
  * What cannot be read is left out and named in {@see problems()}, and reading never throws.
  * Its size is limited here, and what each type may spell by {@see TypeReader}.
  *
+ * @phpstan-type Entry array{facts: array<array-key, Fact>, unread: list<string>, group: string|null, name: string|null, links: OperationLinks|null}
+ *
  * @internal
  */
 final class FactsBundle
@@ -43,7 +45,7 @@ final class FactsBundle
      * it is in the bundle. `unread` is each status a fact that could not be read was about. Null for an operation
      * left out, which nothing brings back.
      *
-     * @var array<string, array<string, array<string, array{facts: array<array-key, Fact>, unread: list<string>, group: string|null, links: OperationLinks|null}|null>>>
+     * @var array<string, array<string, array<string, Entry|null>>>
      */
     private array $operations = [];
 
@@ -85,13 +87,21 @@ final class FactsBundle
         }
 
         try {
-            $root = $reader->object(JsonValue::decode($json), 'bundle');
+            $sent = JsonValue::decode($json);
         } catch (JsonException) {
             $reader->report('bundle', 'is not JSON, or is nested too deeply to read');
 
             return $bundle;
         }
 
+        $endless = self::endless($sent, 'bundle');
+        if ($endless !== null) {
+            $reader->report($endless, 'is a number too large to be written, so nothing is read');
+
+            return $bundle;
+        }
+
+        $root = $reader->object($sent, 'bundle');
         if ($root === null) {
             return $bundle;
         }
@@ -137,7 +147,7 @@ final class FactsBundle
     /**
      * Each operation {@see facts()} answers for, by method, path and host, whatever order they were sent in.
      *
-     * @return list<array{method: string, path: string, host: string|null, facts: list<Fact>}>
+     * @return list<array{method: string, path: string, host: string|null, name: string|null, facts: list<Fact>}>
      */
     public function operations(): array
     {
@@ -146,7 +156,7 @@ final class FactsBundle
             foreach ($paths as $path => $hosts) {
                 foreach ($hosts as $host => $operation) {
                     if ($operation !== null && str_starts_with($path, '/')) {
-                        $operations["{$method} {$path}\0{$host}"] = ['method' => $method, 'path' => $path, 'host' => $host === '' ? null : (string) $host, 'facts' => array_values($operation['facts'])];
+                        $operations["{$method} {$path}\0{$host}"] = ['method' => $method, 'path' => $path, 'host' => $host === '' ? null : (string) $host, 'name' => $operation['name'], 'facts' => array_values($operation['facts'])];
                     }
                 }
             }
@@ -221,6 +231,27 @@ final class FactsBundle
         return $this->securitySchemes[$name] ?? null;
     }
 
+    /** Where a value has a number such as `1e999`, which JSON can say and PHP reads as infinite, or null. */
+    private static function endless(mixed $value, string $at): ?string
+    {
+        if (is_float($value)) {
+            return is_finite($value) ? null : $at;
+        }
+
+        $isList = is_array($value) && array_is_list($value);
+        foreach (is_array($value) || $value instanceof stdClass ? (array) $value : [] as $member => $inner) {
+            // Most of a bundle is text, so a path is only spelled for what may have a number in it.
+            $found = is_float($inner) || is_array($inner) || $inner instanceof stdClass
+                ? self::endless($inner, $at.($isList ? "[{$member}]" : ".{$member}"))
+                : null;
+            if ($found !== null) {
+                return $found;
+            }
+        }
+
+        return null;
+    }
+
     /**
      * The shared response a {@see ResponseFact} names, or null where the bundle has none that could be read.
      *
@@ -249,7 +280,9 @@ final class FactsBundle
             $claim = $id ?? "\0".$type->component."\0".Json::stable($type->schema);
             $slot = $held[$claim] ?? null;
             if ($slot === null) {
-                $slot = $components->declareSchema((string) $key, $type->component, $type->schema, $id, $type->namespace);
+                $slot = $components->declareSchema((string) $key, $type->component, $type->schema, $id, $type->namespace, $type->arguments === [] ? null : [
+                    'of' => $type->of(), 'counted' => $type->counted, 'longer' => $type->longer,
+                ]);
                 $held[$claim] = $slot;
                 $filed[$slot] = $type;
             }
@@ -404,7 +437,15 @@ final class FactsBundle
             return;
         }
 
-        $this->reader->reportUnread($operation, ['method', 'path', 'host', 'handler', 'group', 'security', 'authorization', 'links', 'facts'], $at);
+        $this->reader->reportUnread($operation, ['method', 'path', 'host', 'name', 'handler', 'group', 'security', 'authorization', 'links', 'source', 'dependencies', 'facts'], $at);
+
+        // Nothing is made of either yet.
+        if (array_key_exists('source', $operation)) {
+            $this->reader->source($operation['source'], $at.'.source');
+        }
+        if (array_key_exists('dependencies', $operation)) {
+            $this->reader->items($operation['dependencies'], $at.'.dependencies', $this->reader->file(...));
+        }
 
         $path = is_string($operation['path'] ?? null) ? self::canonical($operation['path']) : null;
         $host = is_string($operation['host'] ?? null) ? strtolower($operation['host']) : '';
@@ -418,7 +459,7 @@ final class FactsBundle
      *
      * @param  'operation'|'webhook'  $what
      * @param  array<array-key, mixed>  $sent
-     * @param  array{facts: array<array-key, Fact>, unread: list<string>, group: string|null, links: OperationLinks|null}|null  $read
+     * @param  Entry|null  $read
      */
     private function place(string $what, array $sent, ?string $path, string $host, ?array $read, string $at): void
     {
@@ -453,13 +494,13 @@ final class FactsBundle
 
         // One that cannot be told by its name may still be about the one its name would be without what is wrong with it.
         $meant = is_string($webhook['name'] ?? null) ? $name ?? trim((string) preg_replace('/[\x00-\x1F\x7F]/', '', $webhook['name'])) : null;
-        $read = $facts === null || $name === null || $method === null ? null : ['facts' => $facts, 'unread' => $unread, 'group' => null, 'links' => null];
+        $read = $facts === null || $name === null || $method === null ? null : ['facts' => $facts, 'unread' => $unread, 'group' => null, 'name' => null, 'links' => null];
         $this->place('webhook', $webhook, $meant === null ? null : self::WEBHOOK.$meant, '', $read, $at);
     }
 
     /**
      * @param  array<array-key, mixed>  $operation
-     * @return array{facts: array<array-key, Fact>, unread: list<string>, group: string|null, links: OperationLinks|null}|null
+     * @return Entry|null
      */
     private function entry(array $operation, ?string $path, string $at): ?array
     {
@@ -508,6 +549,7 @@ final class FactsBundle
         }
 
         return ['facts' => $this->withPathsRequired($facts, $at.'.facts'), 'unread' => $unread, 'group' => $this->reader->optionalText($operation, 'group', $at),
+            'name' => $this->reader->optionalText($operation, 'name', $at),
             'links' => array_key_exists('links', $operation) ? OperationLinksReader::read($operation['links'], $at.'.links', $this->reader) : null];
     }
 
