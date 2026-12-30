@@ -31,7 +31,7 @@ use Docuccino\Core\Support\Hydrate;
  * Its {@see $facts} are what the extensions stated while building it, in order, so whoever reads the facts of
  * a build is told the same whether an operation was built here, in a worker or on an earlier run. Null where
  * none were kept: in most builds, which nobody asked for them ({@see OperationDraft::keepingFacts()}), and in
- * any build for a webhook or a route that failed, neither of which states any. They are kept as the data
+ * any build for a route that failed, which states none. They are kept as the data
  * {@see Fact::toArray()} gives and never parsed, so no fact can make an entry unreadable: an application may
  * write what a bundle would refuse.
  *

@@ -602,7 +602,7 @@ it('tells an operation with nothing to say from one that is not there', function
 
 it('reads the methods the schema lists, and names any other', function () use ($bundle): void {
     $schema = json_decode((string) file_get_contents(dirname(__DIR__, 4).'/docs/design/multi-language/facts.schema.json'), true);
-    $listed = $schema['$defs']['operation']['properties']['method']['enum'];
+    $listed = $schema['$defs']['method']['enum'];
     $read = static fn (mixed $method): FactsBundle => FactsBundle::read($bundle(static function (array &$bundle) use ($method): void {
         $bundle['operations'][0]['method'] = $method;
     }));

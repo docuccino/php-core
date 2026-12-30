@@ -5,10 +5,12 @@ declare(strict_types=1);
 namespace Docuccino\Core\Facts;
 
 use Docuccino\Core\Contract\Pointer;
+use Docuccino\Core\Diagnostics\Diagnostic;
 use Docuccino\Core\Draft\OperationDraft;
 use Docuccino\Core\Extensions\Context\RepresentationPolicy;
 use Docuccino\Core\Extensions\Schema\ComponentNames;
 use Docuccino\Core\Extensions\Schema\ComponentRegistry;
+use Docuccino\Core\Links\OperationLinks;
 use Docuccino\Core\Patch\Contribution;
 use Docuccino\Core\Support\Arr;
 use Docuccino\Core\Support\Json;
@@ -30,15 +32,18 @@ final class FactsBundle
     /** How many bytes a bundle may have, asked before any of it is decoded: 16 MiB. */
     public const int MAX_BYTES = 16_777_216;
 
+    /** What a webhook's name follows where a path would be, which starts with a slash and so is never one. */
+    private const string WEBHOOK = 'webhooks.';
+
     /** The methods an operation may answer, as facts.schema.json lists them. */
     private const array METHODS = ['GET', 'PUT', 'POST', 'DELETE', 'OPTIONS', 'HEAD', 'PATCH', 'TRACE', 'QUERY'];
 
     /**
-     * By method, path and host (`''` for none, and in lower case, since hosts are alike in any), each fact by where
+     * By method, path (or {@see WEBHOOK} and a name) and host (`''` for none, and in lower case, since hosts are alike in any), each fact by where
      * it is in the bundle. `unread` is each status a fact that could not be read was about. Null for an operation
      * left out, which nothing brings back.
      *
-     * @var array<string, array<string, array<string, array{facts: array<array-key, Fact>, unread: list<string>, group: string|null}|null>>>
+     * @var array<string, array<string, array<string, array{facts: array<array-key, Fact>, unread: list<string>, group: string|null, links: OperationLinks|null}|null>>>
      */
     private array $operations = [];
 
@@ -50,6 +55,12 @@ final class FactsBundle
 
     /** @var array<array-key, array<string, mixed>> the shared responses, by the key a fact names each by */
     private array $responses = [];
+
+    /** @var list<array{string, string}> the method and the name of each webhook */
+    private array $webhooks = [];
+
+    /** @var list<Diagnostic> */
+    private array $diagnostics = [];
 
     /** @param  list<array<string, mixed>>|null  $documentSecurity */
     private function __construct(
@@ -92,7 +103,7 @@ final class FactsBundle
             return $bundle;
         }
 
-        $reader->reportUnread($root, ['facts', 'adapter', 'packages', 'securitySchemes', 'responses', 'types', 'operations'], 'bundle');
+        $reader->reportUnread($root, ['facts', 'adapter', 'packages', 'securitySchemes', 'responses', 'types', 'operations', 'webhooks', 'diagnostics'], 'bundle');
 
         if (array_key_exists('securitySchemes', $root)) {
             $bundle->securitySchemes($root['securitySchemes']);
@@ -109,7 +120,16 @@ final class FactsBundle
         foreach ($reader->list($root['operations'] ?? null, 'operations') as $index => $operation) {
             $bundle->operation($operation, "operations[{$index}]");
         }
+        if (array_key_exists('webhooks', $root)) {
+            foreach ($reader->list($root['webhooks'], 'webhooks') as $index => $webhook) {
+                $bundle->webhook($webhook, "webhooks[{$index}]");
+            }
+        }
         $bundle->widenWhatIsLost();
+
+        if (array_key_exists('diagnostics', $root)) {
+            $bundle->diagnostics = DiagnosticReader::read($root['diagnostics'], $reader);
+        }
 
         return $bundle;
     }
@@ -131,10 +151,41 @@ final class FactsBundle
         return $facts === null ? null : array_values($facts);
     }
 
+    /**
+     * Each operation the application calls on somebody else, in the order of the bundle. One that could not be sure
+     * to say who may see it is left out, as {@see facts()} leaves out an operation.
+     *
+     * @return list<array{name: string, method: string, facts: list<Fact>}>
+     */
+    public function webhooks(): array
+    {
+        $webhooks = [];
+        foreach ($this->webhooks as [$method, $name]) {
+            $facts = $this->facts($method, self::WEBHOOK.$name);
+            if ($facts !== null) {
+                $webhooks[] = ['name' => $name, 'method' => $method, 'facts' => $facts];
+            }
+        }
+
+        return $webhooks;
+    }
+
     /** What the default tag of an operation is made from, where the bundle says. */
     public function group(string $method, string $path, ?string $host = null): ?string
     {
         return $this->operations[$method][$path][strtolower($host ?? '')]['group'] ?? null;
+    }
+
+    /** What the operation can be linked by. Where an answer was not read, nothing says what any of them gives. */
+    public function links(string $method, string $path, ?string $host = null): ?OperationLinks
+    {
+        $operation = $this->operations[$method][$path][strtolower($host ?? '')] ?? null;
+        if (! isset($operation['links']) || $operation['unread'] === []) {
+            return $operation['links'] ?? null;
+        }
+        $links = $operation['links'];
+
+        return new OperationLinks($links->takes, [], $links->declared, $links->unreadable);
     }
 
     /**
@@ -189,6 +240,16 @@ final class FactsBundle
         }
 
         return $slots;
+    }
+
+    /**
+     * What the adapter reports itself, to go beside what the core does.
+     *
+     * @return list<Diagnostic>
+     */
+    public function diagnostics(): array
+    {
+        return $this->diagnostics;
     }
 
     /**
@@ -321,30 +382,62 @@ final class FactsBundle
             return;
         }
 
-        $this->reader->reportUnread($operation, ['method', 'path', 'host', 'handler', 'group', 'security', 'authorization', 'facts'], $at);
+        $this->reader->reportUnread($operation, ['method', 'path', 'host', 'handler', 'group', 'security', 'authorization', 'links', 'facts'], $at);
 
-        // Where the entry belongs, as near as can be told. One that is not written as it should be may be about an
-        // operation that is, and restrict it, so neither is published.
-        $method = is_string($operation['method'] ?? null) ? strtoupper(trim($operation['method'])) : '';
         $path = is_string($operation['path'] ?? null) ? self::canonical($operation['path']) : null;
         $host = is_string($operation['host'] ?? null) ? strtolower($operation['host']) : '';
 
-        $read = $this->entry($operation, $path, $at);
+        $this->place('operation', $operation, $path, $host, $this->entry($operation, $path, $at), $at);
+    }
+
+    /**
+     * Files an entry where it belongs, as near as can be told. One that is not written as it should be may be about an
+     * operation or a webhook that is, and restrict it, so neither is published.
+     *
+     * @param  'operation'|'webhook'  $what
+     * @param  array<array-key, mixed>  $sent
+     * @param  array{facts: array<array-key, Fact>, unread: list<string>, group: string|null, links: OperationLinks|null}|null  $read
+     */
+    private function place(string $what, array $sent, ?string $path, string $host, ?array $read, string $at): void
+    {
+        $method = is_string($sent['method'] ?? null) ? strtoupper(trim($sent['method'])) : '';
         if ($path === null || ! in_array($method, self::METHODS, true)) {
             return;
         }
 
         if (array_key_exists($host, $this->operations[$method][$path] ?? [])) {
-            $this->reader->report($at, 'is a second entry for one operation, so the operation is left out');
+            $this->reader->report($at, "is a second entry for one {$what}, so the {$what} is left out");
             $read = null;
         }
 
         $this->operations[$method][$path][$host] = $read;
     }
 
+    private function webhook(mixed $value, string $at): void
+    {
+        $webhook = $this->reader->object($value, $at);
+        if ($webhook === null) {
+            return;
+        }
+
+        $this->reader->reportUnread($webhook, ['name', 'method', 'facts'], $at);
+        $name = $this->reader->spelling($webhook['name'] ?? null, $at.'.name');
+        $method = $this->reader->oneOf($webhook, 'method', self::METHODS, $at);
+        $unread = [];
+        $facts = $this->operationFacts($webhook['facts'] ?? null, $at.'.facts', $unread, isCalled: false);
+        if ($name !== null && $method !== null) {
+            $this->webhooks[] = [$method, $name];
+        }
+
+        // One that cannot be told by its name may still be about the one its name would be without what is wrong with it.
+        $meant = is_string($webhook['name'] ?? null) ? $name ?? trim((string) preg_replace('/[\x00-\x1F\x7F]/', '', $webhook['name'])) : null;
+        $read = $facts === null || $name === null || $method === null ? null : ['facts' => $facts, 'unread' => $unread, 'group' => null, 'links' => null];
+        $this->place('webhook', $webhook, $meant === null ? null : self::WEBHOOK.$meant, '', $read, $at);
+    }
+
     /**
      * @param  array<array-key, mixed>  $operation
-     * @return array{facts: array<array-key, Fact>, unread: list<string>, group: string|null}|null
+     * @return array{facts: array<array-key, Fact>, unread: list<string>, group: string|null, links: OperationLinks|null}|null
      */
     private function entry(array $operation, ?string $path, string $at): ?array
     {
@@ -388,7 +481,8 @@ final class FactsBundle
             }
         }
 
-        return ['facts' => $this->withPathsRequired($facts, $at.'.facts'), 'unread' => $unread, 'group' => $this->reader->optionalText($operation, 'group', $at)];
+        return ['facts' => $this->withPathsRequired($facts, $at.'.facts'), 'unread' => $unread, 'group' => $this->reader->optionalText($operation, 'group', $at),
+            'links' => array_key_exists('links', $operation) ? OperationLinksReader::read($operation['links'], $at.'.links', $this->reader) : null];
     }
 
     /**
@@ -452,9 +546,10 @@ final class FactsBundle
 
     /**
      * @param  list<string>  $unread  filled with the status each response fact that is left out was about
+     * @param  bool  $isCalled  whether the application answers it, as it does no webhook
      * @return array<string, Fact>|null
      */
-    private function operationFacts(mixed $value, string $at, array &$unread): ?array
+    private function operationFacts(mixed $value, string $at, array &$unread, bool $isCalled = true): ?array
     {
         if (! is_array($value) || ! array_is_list($value)) {
             $this->reader->report($at, 'is not a list, so its operation is left out');
@@ -469,6 +564,10 @@ final class FactsBundle
             $shared = $fact instanceof ResponseFact && $fact->reference !== null ? substr($fact->reference, strlen(ResponseFact::SHARED)) : null;
             if ($shared !== null && ! isset($this->responses[$shared])) {
                 $this->reader->report("{$at}[{$index}].sharedResponse", "names `{$shared}`, which is no response that was read");
+                $fact = null;
+            }
+            if (! $isCalled && ($fact instanceof SecurityFact || $fact instanceof AuthorizationFact || ($fact instanceof ParameterFact && $fact->in === 'path'))) {
+                $this->reader->report("{$at}[{$index}]", 'is about who calls it or the path it is at, and a webhook has neither');
                 $fact = null;
             }
             if ($fact !== null) {

@@ -31,6 +31,9 @@ final class ValueReader
     /** How much of a problem is kept: it may quote what an adapter sent, at any length. */
     private const int MAX_PROBLEM = 512;
 
+    /** How many problems are kept: a bundle can have more things wrong with it than it has bytes to spare. */
+    public const int MAX_PROBLEMS = 1_000;
+
     /** The producers an adapter may speak as. `overlay` and `config` are the core's own. */
     private const string PRODUCER = '/\A(inference|attribute|docblock|fallback|integration:[a-z0-9]([a-z0-9-]*[a-z0-9])?)\z/';
 
@@ -43,6 +46,8 @@ final class ValueReader
     /** @var list<string> */
     private array $problems = [];
 
+    private int $unlisted = 0;
+
     /**
      * What was left out and where, each safe to print.
      *
@@ -50,7 +55,7 @@ final class ValueReader
      */
     public function problems(): array
     {
-        return $this->problems;
+        return $this->unlisted === 0 ? $this->problems : [...$this->problems, "bundle has {$this->unlisted} more problems, which are not listed."];
     }
 
     /**
@@ -106,7 +111,7 @@ final class ValueReader
     }
 
     /** Where a fact was found, or null where any of it cannot be published: a fact stands without one. */
-    private function source(mixed $value, string $at): ?Source
+    public function source(mixed $value, string $at): ?Source
     {
         $source = $this->object($value, $at);
         $file = $source === null ? null : $this->text($source, 'file', $at);
@@ -347,6 +352,12 @@ final class ValueReader
 
     public function report(string $at, string $problem): void
     {
+        if (count($this->problems) === self::MAX_PROBLEMS) {
+            $this->unlisted++;
+
+            return;
+        }
+
         $said = "{$at} {$problem}.";
         if (strlen($said) > self::MAX_PROBLEM) {
             // The end says what is wrong, so the middle goes.
