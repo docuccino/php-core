@@ -93,7 +93,7 @@ final class Hydrate
     }
 
     /**
-     * name → raw sub-map, dropping non-string keys and non-array values. Component schema and
+     * name → raw sub-map: keys coerced to strings, non-array values dropped. Component schema and
      * security-scheme maps use this.
      *
      * @return array<string, array<string, mixed>>
@@ -106,9 +106,9 @@ final class Hydrate
 
         $out = [];
         foreach ($value as $key => $item) {
-            if (is_string($key) && is_array($item)) {
+            if (is_array($item)) {
                 /** @var array<string, mixed> $item */
-                $out[$key] = $item;
+                $out[(string) $key] = $item;
             }
         }
 

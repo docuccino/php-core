@@ -601,10 +601,11 @@ final class RecoveredRequest
 
         $leaves = [];
         foreach ($properties as $key => $child) {
-            if (! is_string($key) || ! is_array($child)) {
+            if (! is_array($child)) {
                 continue;
             }
 
+            $key = (string) $key;
             $path = [...$prefix, $key];
 
             $members = $child['properties'] ?? null;

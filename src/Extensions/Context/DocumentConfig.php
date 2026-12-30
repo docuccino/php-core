@@ -511,13 +511,15 @@ final readonly class DocumentConfig
 
     /**
      * The `security.schemes` map for `components.securitySchemes`. Non-array values are dropped so a
-     * typo can't break the document.
+     * typo can't break the document, and so is a list, which names no scheme.
      *
      * @return array<string, array<string, mixed>>
      */
     public function securitySchemes(): array
     {
-        return Hydrate::mapOfArrays($this->security['schemes'] ?? null);
+        $schemes = $this->security['schemes'] ?? null;
+
+        return is_array($schemes) && array_is_list($schemes) ? [] : Hydrate::mapOfArrays($schemes);
     }
 
     /**

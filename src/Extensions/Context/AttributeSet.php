@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Docuccino\Core\Extensions\Context;
 
+use Docuccino\Core\Diagnostics\Diagnostic;
 use WeakMap;
 
 /**
@@ -31,6 +32,15 @@ final class AttributeSet
      * @var WeakMap<object, string>
      */
     private WeakMap $files;
+
+    /**
+     * The report of the nearest declaration of each class that PHP could not build.
+     *
+     * @internal
+     *
+     * @var array<string, Diagnostic>
+     */
+    public array $unread = [];
 
     /**
      * @param  list<object>  $attributes  most-specific first (method-level before class-level)

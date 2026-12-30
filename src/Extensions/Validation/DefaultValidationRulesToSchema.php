@@ -32,6 +32,7 @@ final readonly class DefaultValidationRulesToSchema implements ValidationRulesTo
         $diagnostics = [];
 
         foreach ($rules->fields as $path => $fieldRules) {
+            $path = (string) $path;
             $field = $builder->field($path);
             foreach ($fieldRules as $rule) {
                 $diagnostic = $this->applyRule($rule, $field, $context, $path);

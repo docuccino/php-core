@@ -20,10 +20,10 @@ use InvalidArgumentException;
 final readonly class RuleSet
 {
     /**
-     * @param  array<string, list<ValidationRule>>  $fields
+     * @param  array<array-key, list<ValidationRule>>  $fields  by path, which PHP makes an integer where it is all digits
      * @param  list<TaggedVariants>  $variants
-     * @param  array<string, list<ValidationRule>>  $merged  the same keys as `$fields`, read with no partition;
-     *                                                       empty where there are no variants
+     * @param  array<array-key, list<ValidationRule>>  $merged  the same keys as `$fields`, read with no partition;
+     *                                                          empty where there are no variants
      */
     public function __construct(
         public array $fields = [],
