@@ -75,10 +75,8 @@ final class FactType
             return null;
         }
 
-        // What is not read of a type may be that it takes more, such as null.
-        $problems = count($reader->problems());
-        $schema = self::read($fact['type'], $at.'.type', $reader);
-        if ($schema === null || count($reader->problems()) > $problems) {
+        $schema = self::whole($fact['type'], $at.'.type', $reader);
+        if ($schema === null) {
             return null;
         }
 
@@ -90,6 +88,19 @@ final class FactType
         }
 
         return $schema;
+    }
+
+    /**
+     * The schema a type publishes, or null where any of it was not read: that may be that it takes more, such as null.
+     *
+     * @return array<string, mixed>|null
+     */
+    public static function whole(mixed $type, string $at, ValueReader $reader): ?array
+    {
+        $problems = count($reader->problems());
+        $schema = self::read($type, $at, $reader);
+
+        return count($reader->problems()) > $problems ? null : $schema;
     }
 
     /**

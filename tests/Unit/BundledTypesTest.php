@@ -137,7 +137,7 @@ it('keeps the id of a shape that stands for no type', function (array $held, str
 it('leaves out a type it cannot read, and publishes one that refers to it as accepting anything', function (array $change, string $problem) use ($bundle, $published, $type): void {
     $json = $bundle(['a' => array_filter([...$type('a'), ...$change], static fn (mixed $member): bool => $member !== null), 'b' => ['name' => 'User', 'schema' => ['type' => 'object', 'properties' => ['post' => ['$ref' => '#/components/schemas/a']]]]]);
 
-    expect(FactsBundle::read($json)->problems())->toBe([$problem, 'types.b.schema leads to `#/components/schemas/a`, which is no type that was read, so the type accepts anything.'])
+    expect(FactsBundle::read($json)->problems())->toBe([$problem, 'types.b leads to `#/components/schemas/a`, which is no type that was read, so the type accepts anything.'])
         ->and($published($json)[0])->toBe(['User' => []]);
 })->with(static function (): iterable {
     $not = ' is not text of 1 to 512 characters, none of them a control character.';
@@ -152,8 +152,40 @@ it('leaves out a type it cannot read, and publishes one that refers to it as acc
     yield 'no namespace' => [['namespace' => null], 'types.a.namespace is not a list.'];
     yield 'no schema' => [['schema' => null], 'types.a.schema is not an object.'];
     yield 'a schema that is a list' => [['schema' => ['a']], 'types.a.schema is not an object.'];
-    yield 'fields, which nothing reads yet' => [['schema' => null, 'fields' => []], 'types.a has `fields`, which is not read, so the type is left out.'];
+    yield 'a literal and fields' => [['fields' => []], 'types.a has `fields` and `schema`, which may say different things, so the type is left out.'];
+    yield 'a type and cases' => [['schema' => null, 'cases' => [], 'type' => ['kind' => 'null']], 'types.a has `cases` and `type`, which may say different things, so the type is left out.'];
+
+    $field = ['name' => 'a', 'type' => ['kind' => 'null'], 'presence' => 'required'];
+    $fields = static fn (mixed $fields): array => ['schema' => null, 'fields' => $fields];
+    yield 'fields that are no list' => [$fields('a'), 'types.a.fields is not a list.'];
+    yield 'a field that is no object' => [$fields(['a']), 'types.a.fields[0] is not an object.'];
+    yield 'a field with no name' => [$fields([['name' => null] + $field]), 'types.a.fields[0].name is not text without control characters.'];
+    yield 'a field of no type' => [$fields([['type' => null] + $field]), 'types.a.fields[0].type is not an object.'];
+    yield 'a field that may be sent or not' => [$fields([['presence' => 'maybe'] + $field]), 'types.a.fields[0].presence is not one this reads, which is required or optional or unknown.'];
+    yield 'a field that may also be null, which is not read' => [$fields([[...$field, 'nullable' => true]]), 'types.a.fields[0] has a `nullable`, which is not read.'];
+    yield 'one field twice' => [$fields([$field, $field]), 'types.a.fields[1].name is the name of a second field.'];
+    yield 'a field with prose that is not text' => [$fields([[...$field, 'description' => 1]]), 'types.a.fields[0].description is not text.'];
+
+    $cases = static fn (mixed $cases): array => ['schema' => null, 'cases' => $cases];
+    yield 'cases that are no list' => [$cases('a'), 'types.a.cases is not a list.'];
+    yield 'no cases' => [$cases([]), 'types.a.cases are not some text, or some whole numbers, and only that.'];
+    yield 'text and numbers' => [$cases([['name' => 'A', 'value' => 'a'], ['name' => 'B', 'value' => 1]]), 'types.a.cases are not some text, or some whole numbers, and only that.'];
+    yield 'a case that is no object' => [$cases([['name' => 'A', 'value' => 'a'], 'b']), 'types.a.cases[1] is not an object.'];
+    yield 'a case with no value' => [$cases([['name' => 'A', 'value' => 'a'], ['name' => 'B']]), 'types.a.cases[1].value is not text or a whole number.'];
+    yield 'a case of a fraction' => [$cases([['name' => 'A', 'value' => 1.5]]), 'types.a.cases[0].value is not text or a whole number.'];
+    yield 'a case that says more' => [$cases([['name' => 'A', 'value' => 'a', 'aliases' => ['b']]]), 'types.a.cases[0] has a `aliases`, which is not read.'];
+
+    $of = static fn (mixed $type): array => ['schema' => null, 'type' => $type];
+    yield 'a type that is no object' => [$of('string'), 'types.a.type is not an object.'];
+    yield 'half a union' => [$of(['kind' => 'union', 'members' => [['kind' => 'null'], 'a']]), 'types.a.type.members[1] is not an object.'];
+    yield 'a type with a member nobody reads' => [$of(['kind' => 'null', 'also' => 'text']), 'types.a.type has a `also`, which is not read.'];
+    yield 'a list of some values that are not all' => [
+        $of(['kind' => 'list', 'items' => ['kind' => 'scalar', 'scalar' => 'string'], 'itemConstraints' => [['is' => 'oneOf', 'values' => ['a'], 'closed' => false]]]),
+        'types.a.type.itemConstraints[0] does not say its values are all there are, so any is accepted.',
+    ];
     // Two instances share an identity, so reading one without its arguments would publish it for the other.
+    yield 'cases that are said to take null too' => [[...$cases([['name' => 'A', 'value' => 'a']]), 'nullable' => true], 'types.a has a `nullable`, which is not read.'];
+    yield 'another type that is said to take null too' => [[...$of(['kind' => 'scalar', 'scalar' => 'int']), 'nullable' => true], 'types.a has a `nullable`, which is not read.'];
     yield 'arguments, which nothing reads yet' => [['arguments' => [['kind' => 'null']]], 'types.a has `arguments`, which is not read, so the type is left out.'];
 
     foreach (['https://example.test/a.json', '#/components/schemas/b/properties/post', '#/paths', '#', 'b'] as $reference) {
@@ -166,6 +198,142 @@ it('leaves out a type it cannot read, and publishes one that refers to it as acc
     foreach (['$id', '$anchor', '$dynamicAnchor', '$dynamicRef', '$recursiveAnchor', '$recursiveRef'] as $keyword) {
         yield $keyword => [['schema' => ['properties' => ['a' => [$keyword => '#/components/schemas/b']]]], $unresolved($keyword)];
     }
+});
+
+/** Each way a type may be said: its schema, the same as a bundle says it, and how the document spells names. */
+dataset('said types', static function (): iterable {
+    $text = ['kind' => 'scalar', 'scalar' => 'string'];
+    $names = ['x-enum-varnames' => ['Bee', 'Ay'], 'x-enumNames' => ['Bee', 'Ay']];
+    $cases = [['name' => 'Bee', 'value' => 'b'], ['name' => 'Ay', 'value' => 'a']];
+
+    yield 'a class with no fields' => [['type' => 'object'], ['fields' => []]];
+    yield 'a class' => [
+        ['type' => 'object', 'properties' => ['a' => ['type' => 'string', 'description' => 'One.'], '0' => ['type' => ['string', 'null']], 'c' => ['$ref' => '#/components/schemas/a']], 'required' => ['a', 'c']],
+        ['fields' => [
+            ['name' => 'a', 'type' => $text, 'presence' => 'required', 'description' => 'One.'],
+            ['name' => '0', 'type' => ['kind' => 'union', 'members' => [$text, ['kind' => 'null']]], 'presence' => 'optional'],
+            ['name' => 'c', 'type' => ['kind' => 'ref', 'type' => 'a'], 'presence' => 'required'],
+        ]],
+    ];
+    yield 'a class with a description, wherever that stands' => [['description' => 'A page.', 'type' => 'object'], ['description' => 'A page.', 'fields' => []]];
+    yield 'an enum' => [['type' => 'string', 'enum' => ['b', 'a'], ...$names], ['cases' => $cases]];
+    yield 'an enum of numbers, each described' => [
+        ['type' => 'integer', 'enum' => [0, 1], 'x-enumDescriptions' => (object) ['None.', 'One.'], 'x-enum-descriptions' => ['None.', 'One.'], ...$names, 'description' => 'How many.'],
+        ['description' => 'How many.', 'cases' => [['name' => 'Bee', 'value' => 0, 'description' => 'None.'], ['name' => 'Ay', 'value' => 1, 'description' => 'One.']]],
+    ];
+    yield 'an enum with one case described' => [
+        ['type' => 'string', 'enum' => ['b', 'a'], 'x-enum-descriptions' => ['', 'An ay.'], ...$names],
+        ['cases' => [$cases[0], [...$cases[1], 'description' => 'An ay.']]],
+    ];
+    foreach (['x-enum-varnames', 'x-enumNames'] as $naming) {
+        yield "an enum named by {$naming}" => [['type' => 'string', 'enum' => ['b', 'a'], $naming => ['Bee', 'Ay']], ['cases' => $cases], $naming];
+        yield "a field that lists values named by {$naming}" => [
+            ['type' => 'object', 'properties' => ['a' => ['anyOf' => [['type' => 'array', 'items' => ['type' => 'string', 'enum' => ['b']]], ['type' => 'integer']]]]],
+            ['fields' => [['name' => 'a', 'type' => ['kind' => 'union', 'members' => [
+                ['kind' => 'list', 'items' => $text, 'itemConstraints' => [['is' => 'oneOf', 'values' => ['b'], 'closed' => true]]],
+                ['kind' => 'scalar', 'scalar' => 'int'],
+            ]], 'presence' => 'optional']]],
+            $naming,
+        ];
+    }
+    yield 'text' => [['type' => 'string', 'format' => 'uuid'], ['type' => [...$text, 'format' => 'uuid']]];
+    yield 'null' => [['type' => 'null'], ['type' => ['kind' => 'null']]];
+    yield 'one value' => [['type' => 'string', 'const' => 'a'], ['type' => ['kind' => 'literal', 'value' => 'a']]];
+    yield 'another type' => [['$ref' => '#/components/schemas/a'], ['type' => ['kind' => 'ref', 'type' => 'a']]];
+    yield 'a list' => [['type' => 'array', 'items' => ['type' => 'string']], ['type' => ['kind' => 'list', 'items' => $text]]];
+    yield 'a map' => [['type' => 'object', 'additionalProperties' => ['type' => 'string']], ['type' => ['kind' => 'map', 'key' => $text, 'value' => $text]]];
+    yield 'one of two' => [['anyOf' => [['type' => 'string'], ['type' => 'integer']]], ['type' => ['kind' => 'union', 'members' => [$text, ['kind' => 'scalar', 'scalar' => 'int']]]]];
+    yield 'both of two' => [['allOf' => [['$ref' => '#/components/schemas/a'], ['type' => 'object']]], ['type' => ['kind' => 'intersection', 'members' => [['kind' => 'ref', 'type' => 'a'], ['kind' => 'object', 'fields' => []]]]]];
+    yield 'anything' => [[], ['type' => ['kind' => 'unknown', 'reason' => 'Nothing is known of its shape.']]];
+});
+
+it('says a type in the words any language has, and reads back the schema and the id it had', function (array $schema, array $said, string $naming = 'names') use ($bundle): void {
+    $components = new ComponentRegistry;
+    $components->declareSchema('a', 'A', $schema, null, []);
+    $sent = (new TypeDeclaration('A', $schema))->toArray($naming);
+    $read = FactsBundle::read($bundle(['a' => $sent]), enumNaming: $naming);
+    $filed = new ComponentRegistry;
+    $read->fileTypes($filed);
+
+    expect($sent)->toBe(['name' => 'A', ...$said])
+        ->and($read->problems())->toBe([])
+        ->and($filed->schemas()['a'])->toEqual($schema)
+        ->and(array_keys($filed->schemas()['a']['properties'] ?? []))->toBe(array_keys($schema['properties'] ?? []))
+        ->and($filed->schemaNodeIds(new IdentityGenerator))->toBe($components->schemaNodeIds(new IdentityGenerator));
+})->with('said types');
+
+it('sends whole a type that no words publish the same', function (array $schema, string $naming = 'names') use ($bundle): void {
+    $sent = (new TypeDeclaration('A', $schema))->toArray($naming);
+    $filed = new ComponentRegistry;
+    FactsBundle::read($bundle(['a' => $sent]), enumNaming: $naming)->fileTypes($filed);
+
+    expect(array_keys($sent))->toBe(['name', 'schema'])
+        ->and($filed->schemas()['a'])->toEqual($schema);
+})->with([
+    'a limit' => [['type' => 'string', 'maxLength' => 5]],
+    'a limit on a field' => [['type' => 'object', 'properties' => ['a' => ['type' => 'string', 'maxLength' => 5]]]],
+    'an example of a field' => [['type' => 'object', 'properties' => ['a' => ['type' => 'string', 'example' => 'a']]]],
+    'a closed object' => [['type' => 'object', 'additionalProperties' => false]],
+    'values with no names' => [['type' => 'string', 'enum' => ['a']]],
+    'values with a limit' => [['type' => 'string', 'enum' => ['a'], 'x-enum-varnames' => ['A'], 'x-enumNames' => ['A'], 'maxLength' => 5]],
+    'values that are fractions' => [['type' => 'number', 'enum' => [1.5], 'x-enum-varnames' => ['A'], 'x-enumNames' => ['A']]],
+    // Read back, these would be spelled as the document spells every other.
+    'names spelled as the document does not' => [['type' => 'string', 'enum' => ['a'], 'x-enumNames' => ['A']]],
+    'names in a document that has none' => [['type' => 'string', 'enum' => ['a'], 'x-enum-varnames' => ['A'], 'x-enumNames' => ['A']], 'none'],
+    'a description that is not text' => [['type' => 'object', 'description' => ['a']]],
+]);
+
+it('spells the names of an enum as the document does, however deep they are', function (string $naming, array $names) use ($bundle): void {
+    $values = [['is' => 'oneOf', 'values' => ['a'], 'closed' => true, 'names' => ['Ay']]];
+    $list = ['kind' => 'list', 'items' => ['kind' => 'scalar', 'scalar' => 'string'], 'itemConstraints' => $values];
+    $map = ['kind' => 'map', 'key' => ['kind' => 'scalar', 'scalar' => 'string'], 'value' => $list];
+    $filed = new ComponentRegistry;
+    FactsBundle::read($bundle([
+        'cases' => ['name' => 'Cases', 'cases' => [['name' => 'Ay', 'value' => 'a']]],
+        'list' => ['name' => 'List', 'type' => $list],
+        'object' => ['name' => 'Object', 'fields' => [['name' => 'a', 'type' => ['kind' => 'union', 'members' => [$map, ['kind' => 'null']]], 'presence' => 'required']]],
+        'sent' => ['name' => 'Sent', 'schema' => ['enum' => ['a'], 'x-enumNames' => ['Ay']]],
+    ]), enumNaming: $naming)->fileTypes($filed);
+
+    $enum = ['type' => 'string', 'enum' => ['a'], ...$names];
+    $listed = ['type' => 'array', 'items' => $enum];
+    expect($filed->schemas())->toBe([
+        'cases' => $enum,
+        'list' => $listed,
+        'object' => ['type' => 'object', 'properties' => ['a' => ['type' => ['object', 'null'], 'additionalProperties' => $listed]], 'required' => ['a']],
+        'sent' => ['enum' => ['a'], 'x-enumNames' => ['Ay']],
+    ]);
+})->with([
+    'names' => ['names', ['x-enum-varnames' => ['Ay'], 'x-enumNames' => ['Ay']]],
+    'none' => ['none', []],
+    'x-enum-varnames' => ['x-enum-varnames', ['x-enum-varnames' => ['Ay']]],
+    'x-enumNames' => ['x-enumNames', ['x-enumNames' => ['Ay']]],
+]);
+
+/** None of these changes what is accepted, so losing one costs only what was said. */
+it('keeps a type whose name for a case or whose prose cannot be read', function (array $sent, array $kept, string $problem) use ($bundle): void {
+    $read = FactsBundle::read($bundle(['a' => ['name' => 'A', ...$sent]]));
+    $filed = new ComponentRegistry;
+    $read->fileTypes($filed);
+
+    expect($filed->schemas()['a'])->toBe($kept)
+        ->and($read->problems())->toBe([$problem]);
+})->with([
+    'a case with no name' => [['cases' => [['name' => 'A', 'value' => 'a'], ['value' => 'b']]], ['type' => 'string', 'enum' => ['a', 'b']], 'types.a.cases[1].name is not text without control characters.'],
+    'prose of a case' => [['cases' => [['name' => 'A', 'value' => 'a', 'description' => 1]]], ['type' => 'string', 'enum' => ['a'], 'x-enum-varnames' => ['A'], 'x-enumNames' => ['A']], 'types.a.cases[0].description is not text.'],
+    'prose of a type' => [['type' => ['kind' => 'null'], 'description' => 1], ['type' => 'null'], 'types.a.description is not text.'],
+    'prose of a literal' => [['schema' => ['type' => 'null'], 'description' => 1], ['type' => 'null'], 'types.a.description is not text.'],
+]);
+
+/** Each object is two levels of the schema, and a document has a limit to those. */
+it('limits how deep the schema of fields may nest', function () use ($bundle): void {
+    $nested = static fn (int $objects): array => FactsBundle::read($bundle(['a' => ['name' => 'A', 'type' => array_reduce(
+        range(1, $objects),
+        static fn (array $type): array => ['kind' => 'object', 'fields' => [['name' => 'a', 'type' => $type, 'presence' => 'optional']]],
+        ['kind' => 'null'],
+    )]]))->problems();
+
+    expect($nested(31))->toBe([])->and($nested(32))->toBe(['types.a nests more than 64 deep.']);
 });
 
 it('leaves alone what only looks like a reference', function () use ($bundle, $published): void {
@@ -193,8 +361,8 @@ it('publishes whatever leads to a lost type as accepting anything', function (ar
 
     expect($published($json)[0])->toBe(['A' => [], 'B' => [], 'C' => ['type' => 'null'], 'D' => ['not' => ['$ref' => '#/components/schemas/C']]])
         ->and(FactsBundle::read($json)->problems())->toBe([
-            'types.a.schema leads to `#/components/schemas/gone`, which is no type that was read, so the type accepts anything.',
-            'types.b.schema leads to `#/components/schemas/gone`, which is no type that was read, so the type accepts anything.',
+            'types.a leads to `#/components/schemas/gone`, which is no type that was read, so the type accepts anything.',
+            'types.b leads to `#/components/schemas/gone`, which is no type that was read, so the type accepts anything.',
         ]);
 })->with(static function (): iterable {
     $a = ['$ref' => '#/components/schemas/a'];

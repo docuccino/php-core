@@ -6,6 +6,7 @@ namespace Docuccino\Core\Facts;
 
 use Docuccino\Core\Contract\Pointer;
 use Docuccino\Core\Draft\OperationDraft;
+use Docuccino\Core\Extensions\Context\RepresentationPolicy;
 use Docuccino\Core\Extensions\Schema\ComponentNames;
 use Docuccino\Core\Extensions\Schema\ComponentRegistry;
 use Docuccino\Core\Patch\Contribution;
@@ -59,8 +60,9 @@ final class FactsBundle
     /**
      * @param  list<array<string, mixed>>|null  $documentSecurity  what the settings of the document ask of an operation
      *                                                             that names no requirement of its own
+     * @param  string  $enumNaming  how the document spells the names of an enum
      */
-    public static function read(string $json, ?array $documentSecurity = null): self
+    public static function read(string $json, ?array $documentSecurity = null, string $enumNaming = RepresentationPolicy::DEFAULT_ENUM_NAMING): self
     {
         $reader = new ValueReader;
         $bundle = new self($reader, $documentSecurity);
@@ -97,7 +99,7 @@ final class FactsBundle
         }
 
         if (array_key_exists('types', $root)) {
-            $bundle->types = TypeReader::read($root['types'], $reader);
+            $bundle->types = TypeReader::read($root['types'], $reader, $enumNaming);
         }
 
         if (array_key_exists('responses', $root)) {

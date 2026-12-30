@@ -4,6 +4,10 @@ declare(strict_types=1);
 
 namespace Docuccino\Core\Facts;
 
+use Docuccino\Core\Draft\SchemaKeywords;
+use Docuccino\Core\Extensions\Context\RepresentationPolicy;
+use Docuccino\Core\Extensions\Schema\EnumDecoration;
+use Docuccino\Core\Support\Arr;
 use stdClass;
 
 /**
@@ -26,16 +30,17 @@ final class TypeReader
     /** How many types a bundle may declare. */
     public const int MAX_TYPES = 20_000;
 
-    /** The shapes a type may take that nothing reads yet, and the arguments that tell two instances apart. */
-    private const array UNREAD_SHAPES = ['fields', 'cases', 'type', 'arguments'];
+    /** The members that say what a type is, of which it has one. */
+    private const array FORMS = ['fields', 'cases', 'type', 'schema'];
 
     /**
      * The types that could be read, as they were sent, by the key references name them by. They come in key
      * order, so which of two claiming one id is kept does not turn on the order they were sent in.
      *
+     * @param  string  $enumNaming  as {@see type()} takes it
      * @return array<array-key, TypeDeclaration>
      */
-    public static function read(mixed $value, ValueReader $reader): array
+    public static function read(mixed $value, ValueReader $reader, string $enumNaming = RepresentationPolicy::DEFAULT_ENUM_NAMING): array
     {
         $types = [];
         $ids = [];
@@ -54,7 +59,7 @@ final class TypeReader
                 continue;
             }
 
-            $type = self::type($declaration, "types.{$key}", $reader);
+            $type = self::type($declaration, "types.{$key}", $reader, $enumNaming);
             $id = $type?->id();
             if ($id !== null && isset($ids[$id])) {
                 $reader->report("types.{$key}", "has the identity and view of types.{$ids[$id]}, which stands");
@@ -81,7 +86,7 @@ final class TypeReader
         foreach ($types as $key => $type) {
             $at = $lost[TypeReferences::to((string) $key)] ?? null;
             if ($at !== null) {
-                $reader->report("types.{$key}.schema", "leads to `{$at}`, which is no type that was read, so the type accepts anything");
+                $reader->report("types.{$key}", "leads to `{$at}`, which is no type that was read, so the type accepts anything");
                 $types[$key] = $type->widened();
             }
         }
@@ -89,24 +94,38 @@ final class TypeReader
         return $types;
     }
 
-    /** One type, or null where a part that decides what it is cannot be read. */
-    public static function type(mixed $value, string $at, ValueReader $reader): ?TypeDeclaration
+    /**
+     * One type, or null where a part that decides what it is cannot be read.
+     *
+     * @param  string  $enumNaming  how the document spells the names of an enum. A literal has them as it was sent.
+     */
+    public static function type(mixed $value, string $at, ValueReader $reader, string $enumNaming = RepresentationPolicy::DEFAULT_ENUM_NAMING): ?TypeDeclaration
     {
         $type = $reader->object($value, $at);
         if ($type === null) {
             return null;
         }
 
-        foreach (self::UNREAD_SHAPES as $shape) {
-            if (array_key_exists($shape, $type)) {
-                $reader->report($at, "has `{$shape}`, which is not read, so the type is left out");
+        // They tell two instances apart, so without them one would be published for the other.
+        if (array_key_exists('arguments', $type)) {
+            $reader->report($at, 'has `arguments`, which is not read, so the type is left out');
 
-                return null;
-            }
+            return null;
+        }
+
+        $forms = array_intersect_key(array_flip(self::FORMS), $type);
+        if (count($forms) > 1) {
+            $reader->report($at, 'has `'.implode('` and `', array_keys($forms)).'`, which may say different things, so the type is left out');
+
+            return null;
         }
 
         $identified = array_key_exists('identity', $type);
-        $reader->reportUnread($type, ['name', 'component', 'schema', ...($identified ? ['identity', 'namespace', 'view'] : [])], $at);
+        $allRead = $reader->reportUnread($type, ['name', 'component', 'description', ...self::FORMS, ...($identified ? ['identity', 'namespace', 'view'] : [])], $at);
+        // It may say the type takes more, as `nullable` would. A literal schema already says all it takes.
+        if (! $allRead && ! array_key_exists('schema', $type)) {
+            return null;
+        }
 
         $texts = ['name' => $reader->spelling($type['name'] ?? null, $at.'.name')];
         foreach (['component', ...($identified ? ['identity', 'view'] : [])] as $member) {
@@ -116,7 +135,7 @@ final class TypeReader
         }
 
         $namespace = $identified ? self::namespace($type['namespace'] ?? null, $at.'.namespace', $reader) : [];
-        $schema = self::literal($type['schema'] ?? null, $at.'.schema', $reader);
+        $schema = self::schema($type, $at, $reader, $enumNaming);
         if ($texts['name'] === null || in_array(null, $texts, true) || $namespace === null || $schema === null) {
             return null;
         }
@@ -129,6 +148,104 @@ final class TypeReader
         }
 
         return new TypeDeclaration($texts['name'], $schema, $identity, $namespace, $texts['view'] ?? null, $texts['component'] ?? null);
+    }
+
+    /**
+     * The schema a type publishes, whichever of {@see FORMS} says it, or null where any of that cannot be read. What is
+     * said about it takes nothing from what it accepts, so the type stands without that.
+     *
+     * @param  array<array-key, mixed>  $type
+     * @return array<string, mixed>|null
+     */
+    private static function schema(array $type, string $at, ValueReader $reader, string $enumNaming): ?array
+    {
+        $schema = match (true) {
+            array_key_exists('fields', $type) => FactType::whole(['kind' => 'object', 'fields' => $type['fields']], $at, $reader),
+            array_key_exists('cases', $type) => self::cases($type['cases'], $at.'.cases', $reader, $enumNaming),
+            array_key_exists('type', $type) => FactType::whole($type['type'], $at.'.type', $reader),
+            default => self::literal($type['schema'] ?? null, $at.'.schema', $reader),
+        };
+        if ($schema !== null && ! array_key_exists('schema', $type)) {
+            $schema = self::named($schema, $enumNaming);
+            // An object nests two levels of schema for each of its own.
+            if (self::nestsPast($schema, self::MAX_NESTING)) {
+                $reader->report($at, 'nests more than '.self::MAX_NESTING.' deep');
+
+                return null;
+            }
+        }
+        $description = $reader->optionalProse($type, 'description', $at);
+
+        return $schema === null || $description === null ? $schema : [...$schema, 'description' => $description];
+    }
+
+    /**
+     * A schema with every closed list in it, however deep, named as the document spells names.
+     *
+     * @param  array<string, mixed>  $schema  as {@see FactType::read()} gives one
+     * @return array<string, mixed>
+     */
+    private static function named(array $schema, string $enumNaming): array
+    {
+        $each = static fn (mixed $inner): mixed => is_array($inner) ? self::named(Arr::stringKeyed($inner), $enumNaming) : $inner;
+        foreach ($schema as $keyword => $inner) {
+            $schema[$keyword] = match (SchemaKeywords::positionOf($keyword)) {
+                SchemaKeywords::POSITION_SCHEMA => $each($inner),
+                SchemaKeywords::POSITION_SCHEMA_MAP, SchemaKeywords::POSITION_SCHEMA_LIST => is_array($inner) ? array_map($each, $inner) : $inner,
+                default => $inner,
+            };
+        }
+
+        return EnumDecoration::named($schema, $enumNaming, derive: false);
+    }
+
+    /**
+     * The closed list the cases of an enum are, or null where any value cannot be read: one short refuses too much.
+     *
+     * @return array<string, mixed>|null
+     */
+    private static function cases(mixed $value, string $at, ValueReader $reader, string $enumNaming): ?array
+    {
+        $names = [];
+        $descriptions = [];
+        $values = $reader->items($value, $at, static function (mixed $sent, string $at) use ($reader, &$names, &$descriptions): int|string|null {
+            $case = $reader->object($sent, $at);
+            // A member that is not read may say the case takes more.
+            if ($case === null || ! $reader->reportUnread($case, ['name', 'value', 'description'], $at)) {
+                return null;
+            }
+
+            $value = $case['value'] ?? null;
+            if (! is_int($value) && ! is_string($value)) {
+                $reader->report($at.'.value', 'is not text or a whole number');
+
+                return null;
+            }
+            $names[] = $reader->text($case, 'name', $at);
+            $descriptions[(string) $value] ??= $reader->optionalProse($case, 'description', $at) ?? '';
+
+            return $value;
+        });
+        if ($values === null) {
+            return null;
+        }
+
+        $type = match (true) {
+            $values === [] => null,
+            array_filter($values, is_string(...)) === $values => 'string',
+            array_filter($values, is_int(...)) === $values => 'integer',
+            default => null,
+        };
+        if ($type === null) {
+            $reader->report($at, 'are not some text, or some whole numbers, and only that');
+
+            return null;
+        }
+
+        // A list of names lines up with the values or is none.
+        $names = array_values(array_filter($names, is_string(...)));
+
+        return EnumDecoration::apply(['type' => $type, 'enum' => $values], $enumNaming, $names, $descriptions);
     }
 
     /** @return list<string>|null */
