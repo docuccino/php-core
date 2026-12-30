@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 use Docuccino\Attributes\Description;
 use Docuccino\Attributes\Summary;
+use Docuccino\Core\Diagnostics\Diagnostic;
+use Docuccino\Core\Diagnostics\Severity;
 use Docuccino\Core\Extensions\Context\AttributeSet;
 
 /*
@@ -30,6 +32,27 @@ it('keeps only what the subject itself declared', function (): void {
         // Inherited-only, so nothing the author could correct where the action stands.
         ->and($set->direct(Summary::class))->toBe([])
         ->and($set->direct(stdClass::class))->toBe([]);
+});
+
+it('knows the nearest level that holds a declaration, and what is on it', function (): void {
+    $set = new AttributeSet;
+    $set->add($first = new Description(text: 'On the class.'), inherited: true, level: 1);
+    $set->add($second = new Description(text: 'On the class too.'), inherited: true, level: 1);
+    $set->add(new Description(text: 'On its parent.'), inherited: true, level: 2);
+    $set->add(new Summary('On its parent.'), inherited: true, level: 2);
+    $set->unread[Summary::class] = ['level' => 0, 'report' => new Diagnostic(Severity::Warning, 'attribute.unreadable', 'Not built.')];
+
+    expect($set->nearest(Description::class))->toBe([$first, $second])
+        ->and($set->nearest(stdClass::class))->toBe([])
+        ->and($set->level(Description::class))->toBe(1)
+        // One PHP could not build was still written there.
+        ->and($set->level(Summary::class))->toBe(0)
+        ->and($set->level(stdClass::class))->toBe(PHP_INT_MAX)
+        ->and($set->nearest(Summary::class))->toBe([]);
+
+    // Whatever the order they were added in.
+    $set->add($own = new Description(text: 'On the action.'));
+    expect($set->nearest(Description::class))->toBe([$own]);
 });
 
 it('counts a constructor-supplied declaration as declared on the subject', function (): void {

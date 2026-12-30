@@ -8,11 +8,13 @@ use Docuccino\Core\Draft\OperationDraft;
 use Docuccino\Core\Draft\ParameterDraft;
 use Docuccino\Core\Draft\SchemaDraft;
 use Docuccino\Core\Draft\SchemaKeywords;
+use Docuccino\Core\Draft\SchemaNotes;
 use Docuccino\Core\Extensions\Schema\EnumDecoration;
 use Docuccino\Core\Extensions\Validation\DeepObjectMembers;
 use Docuccino\Core\Patch\Contribution;
 use Docuccino\Core\Patch\Layer;
 use Docuccino\Core\Patch\Remove;
+use Docuccino\Core\Support\Arr;
 use stdClass;
 
 /**
@@ -64,6 +66,33 @@ final readonly class ParameterFact implements TypedFact
         public bool $group = false,
     ) {}
 
+    /**
+     * One whose schema holds all that is known of it, the description and the notes too, as validation rules leave it.
+     *
+     * @param  'path'|'query'|'header'|'cookie'  $in
+     * @param  array<array-key, mixed>  $schema
+     */
+    public static function ofSchema(string $in, string $name, array $schema, bool $required, Contribution $by): self
+    {
+        [$schema, $note] = SchemaNotes::take($schema);
+        $description = is_string($schema['description'] ?? null) ? $schema['description'] : null;
+        unset($schema['description']);
+
+        return new self($in, $name, $schema, $required, $by, $description, $note === null ? [] : [$note], bracketed: $in === 'query' && self::hasKeys($schema));
+    }
+
+    /**
+     * Whether what a schema describes is sent a part at a time, each with its key in brackets.
+     *
+     * @param  array<string, mixed>  $schema
+     */
+    private static function hasKeys(array $schema): bool
+    {
+        $types = (array) ($schema['type'] ?? []);
+
+        return isset($schema['properties']) || isset($schema['items']) || in_array('object', $types, true) || in_array('array', $types, true);
+    }
+
     /** Whether a request can send one of this name. An author may declare another, which only a document can say. */
     public static function canBeNamed(string $in, string $name): bool
     {
@@ -114,12 +143,16 @@ final readonly class ParameterFact implements TypedFact
         }
 
         $name = $this->parameterName();
-        if ($this->isDeclared() && $this->in === 'query') {
+        if ($this->in === 'query' && $this->memberOf === null) {
             $members = new DeepObjectMembers($operation);
             $member = $members->schemaFor($name);
             if ($member !== null) {
-                $this->applyToMember($member, $named);
-                $members->stateRequired($name, $this->required);
+                if ($this->isDeclared()) {
+                    $this->declareMember($member, $named);
+                } else {
+                    $this->addToMember($member, $named);
+                }
+                $members->stateRequired($name, $this->memberRequired());
                 $members->flush($this->by);
 
                 return;
@@ -169,13 +202,24 @@ final readonly class ParameterFact implements TypedFact
         $object->set('style', 'deepObject', $this->by);
         $object->set('explode', true, $this->by);
         $object->schema()->set('type', 'object', $this->by);
-        // A key is optional until something says otherwise, so finding that it is takes nothing from what does.
-        if ($this->required === true || ($this->required === false && $this->isDeclared())) {
-            $object->schema()->stateMemberRequired($this->name, $this->required, $this->by);
+        $required = $this->memberRequired();
+        if ($required !== null) {
+            $object->schema()->stateMemberRequired($this->name, $required, $this->by);
         }
 
-        $member = $object->schema()->property($this->name);
-        foreach ($type ?? [] as $keyword => $value) {
+        $this->addToMember($object->schema()->property($this->name), $type);
+    }
+
+    /** A key is optional until something says otherwise, so finding that it is takes nothing from what does. */
+    private function memberRequired(): ?bool
+    {
+        return $this->required === false && ! $this->isDeclared() ? null : $this->required;
+    }
+
+    /** @param  array<string, mixed>|null  $type */
+    private function addToMember(SchemaDraft $member, ?array $type): void
+    {
+        foreach (self::withoutHints($type ?? [], $member) as $keyword => $value) {
             $member->set($keyword, $value, $this->by);
         }
         $member->set('format', $this->format, $this->by);
@@ -190,7 +234,7 @@ final readonly class ParameterFact implements TypedFact
      *
      * @param  array<string, mixed>|null  $type
      */
-    private function applyToMember(SchemaDraft $member, ?array $type): void
+    private function declareMember(SchemaDraft $member, ?array $type): void
     {
         $this->declareType($member, $type);
         $member->set('format', $this->format, $this->by);
@@ -230,7 +274,7 @@ final readonly class ParameterFact implements TypedFact
     private function addType(SchemaDraft $schema, ?array $type): void
     {
         $default = $this->default;
-        foreach ($type ?? [] as $keyword => $value) {
+        foreach (self::withoutHints($type ?? [], $schema) as $keyword => $value) {
             if ($keyword !== 'enum' && FactType::isConstraint($keyword)) {
                 $schema->set('default', $default, $this->by);
                 $default = null;
@@ -238,6 +282,26 @@ final readonly class ParameterFact implements TypedFact
             $schema->set($keyword, $value, $this->by);
         }
         $schema->set('default', $default, $this->by);
+    }
+
+    /**
+     * The type without its `x-docuccino`, which is no keyword and so is put on the schema as it is.
+     *
+     * @param  array<string, mixed>  $type
+     * @return array<string, mixed>
+     */
+    private static function withoutHints(array $type, SchemaDraft $schema): array
+    {
+        $hints = (array) ($type['x-docuccino'] ?? []);
+        if (isset($hints['mock'])) {
+            $schema->assignMock(Arr::stringKeyed((array) $hints['mock']));
+        }
+        foreach ((array) ($hints['facts'] ?? []) as $key => $fact) {
+            $schema->setDocuccinoFact((string) $key, $fact);
+        }
+        unset($type['x-docuccino']);
+
+        return $type;
     }
 
     private function addNotes(ParameterDraft|SchemaDraft $to): void

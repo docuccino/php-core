@@ -360,7 +360,7 @@ it('publishes a fact without the part of it that cannot be trusted', function (a
 
 it('reads the facts beside one it cannot', function () use ($bundle): void {
     $read = FactsBundle::read($bundle(static function (array &$bundle): void {
-        array_unshift($bundle['operations'][0]['facts'], ['fact' => 'cookie.jar', 'affects' => 'cookie'], ['fact' => 'body', 'affects' => 'body']);
+        array_unshift($bundle['operations'][0]['facts'], ['fact' => 'cookie.jar', 'affects' => 'cookie'], ['fact' => 'webhook', 'affects' => 'body']);
         array_unshift($bundle['operations'], ['method' => 'GET'], null);
     }));
 
@@ -369,7 +369,7 @@ it('reads the facts beside one it cannot', function () use ($bundle): void {
             'operations[0].path is not text without control characters.',
             'operations[1] is not an object.',
             'operations[2].facts[0] is a `cookie.jar` fact, which is not read.',
-            'operations[2].facts[1] is a `body` fact, which is not read.',
+            'operations[2].facts[1] is a `webhook` fact, which is not read.',
         ]);
 });
 
@@ -396,6 +396,8 @@ it('leaves out an operation when it cannot tell who can use it', function (mixed
     'a fragment of a response' => [['fact' => 'openapi', 'affects' => 'response:200', 'target' => '/responses/200/links', 'value' => 1], false],
     'a fragment that is not of what it says it is about' => [['fact' => 'openapi', 'affects' => 'query', 'target' => '/security', 'value' => []], true],
     'a fragment of nobody knows what' => [['fact' => 'openapi', 'affects' => 'query', 'value' => []], true],
+    'a body that is not whole' => [['fact' => 'body'], false],
+    'a body that says it is about security' => [['fact' => 'body', 'affects' => 'security'], true],
     'a parameter that says it is about security' => [['fact' => 'parameter', 'affects' => 'security'], true],
     'a parameter that says it is about the operation' => [['fact' => 'parameter', 'affects' => 'operation'], true],
     'a parameter that does not say where it goes' => [['fact' => 'parameter'], false],

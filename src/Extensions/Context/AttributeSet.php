@@ -20,11 +20,12 @@ use WeakMap;
 final class AttributeSet
 {
     /**
-     * Whether each entry of {@see $attributes} was inherited, by the same index.
+     * How far from the subject each entry of {@see $attributes} is written, by the same index: 0 on the subject
+     * itself, 1 on its class, and one more for each parent.
      *
-     * @var list<bool>
+     * @var list<int>
      */
-    private array $inherited;
+    private array $levels;
 
     /**
      * The file an instance is written in, where that is known.
@@ -34,11 +35,11 @@ final class AttributeSet
     private WeakMap $files;
 
     /**
-     * The report of the nearest declaration of each class that PHP could not build.
+     * The nearest declaration of each class that PHP could not build: its level and its report.
      *
      * @internal
      *
-     * @var array<string, Diagnostic>
+     * @var array<string, array{level: int, report: Diagnostic}>
      */
     public array $unread = [];
 
@@ -48,14 +49,14 @@ final class AttributeSet
     public function __construct(
         private array $attributes = [],
     ) {
-        $this->inherited = array_fill(0, count($attributes), false);
+        $this->levels = array_fill(0, count($attributes), 0);
         $this->files = new WeakMap;
     }
 
-    public function add(object $attribute, bool $inherited = false, ?string $file = null): void
+    public function add(object $attribute, bool $inherited = false, ?string $file = null, ?int $level = null): void
     {
         $this->attributes[] = $attribute;
-        $this->inherited[] = $inherited;
+        $this->levels[] = $level ?? ($inherited ? 1 : 0);
         if ($file !== null) {
             $this->files[$attribute] = $file;
         }
@@ -106,12 +107,53 @@ final class AttributeSet
     {
         $out = [];
         foreach ($this->attributes as $index => $attribute) {
-            if ($attribute instanceof $class && ! $this->inherited[$index]) {
+            if ($attribute instanceof $class && $this->levels[$index] === 0) {
                 $out[] = $attribute;
             }
         }
 
         return $out;
+    }
+
+    /**
+     * The instances on the level nearest the subject that declares one: none where PHP could not build that one.
+     *
+     * @template T of object
+     *
+     * @param  class-string<T>  $class
+     * @return list<T>
+     */
+    public function nearest(string $class): array
+    {
+        $nearest = $this->level($class);
+        $out = [];
+        foreach ($this->attributes as $index => $attribute) {
+            if ($attribute instanceof $class && $this->levels[$index] === $nearest) {
+                $out[] = $attribute;
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * How far from the subject the nearest declaration of the class is, one PHP could not build included, or
+     * `PHP_INT_MAX` where there is none.
+     *
+     * @internal
+     *
+     * @param  class-string  $class
+     */
+    public function level(string $class): int
+    {
+        $level = $this->unread[$class]['level'] ?? PHP_INT_MAX;
+        foreach ($this->attributes as $index => $attribute) {
+            if ($attribute instanceof $class) {
+                $level = min($level, $this->levels[$index]);
+            }
+        }
+
+        return $level;
     }
 
     /**

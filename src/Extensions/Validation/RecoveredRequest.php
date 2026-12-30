@@ -8,7 +8,6 @@ use Docuccino\Attributes\BodyParameter;
 use Docuccino\Attributes\QueryParameter;
 use Docuccino\Core\Diagnostics\Diagnostic;
 use Docuccino\Core\Draft\OperationDraft;
-use Docuccino\Core\Draft\SchemaNotes;
 use Docuccino\Core\Extensions\Context\AttributeSet;
 use Docuccino\Core\Extensions\Context\RouteContext;
 use Docuccino\Core\Extensions\Schema\ClassAnnotations;
@@ -21,6 +20,9 @@ use Docuccino\Core\Extensions\Schema\PropertyAnnotations;
 use Docuccino\Core\Extensions\Schema\SchemaClassAttributes;
 use Docuccino\Core\Extensions\Schema\SchemaIdentity;
 use Docuccino\Core\Extensions\Schema\UnusableBodyDeclarations;
+use Docuccino\Core\Facts\BodyFact;
+use Docuccino\Core\Facts\Fact;
+use Docuccino\Core\Facts\ParameterFact;
 use Docuccino\Core\Inference\ClassRef;
 use Docuccino\Core\Patch\Contribution;
 use Docuccino\Core\Provenance\ClassNames;
@@ -95,9 +97,24 @@ final class RecoveredRequest
     }
 
     /**
-     * Drain the schema's diagnostics, declare that the operation validates its input, and write the
-     * schema as a request body (write verbs) or query parameters (read verbs), attributed to
-     * `integration:<producer>`. Pass the single class the body was
+     * Declare that the operation validates its input, and state what {@see facts()} answers.
+     *
+     * @param  array<string, string>  $keys
+     */
+    public function apply(OperationDraft $operation, RouteContext $context, ValidationSchema $result, string $producer, ?string $sourceClass = null, array $keys = []): void
+    {
+        // Declared whatever the verb: the server validates either way, and a read verb's query
+        // parameters are no evidence of it, since other integrations write those without validating.
+        $operation->declareValidatesInput();
+
+        foreach ($this->facts($context, $result, $producer, $sourceClass, $keys) as $fact) {
+            $operation->state($fact);
+        }
+    }
+
+    /**
+     * Drain the schema's diagnostics, and answer what the schema says of a request: its body (write verbs)
+     * or its query parameters (read verbs), attributed to `integration:<producer>`. Pass the single class the body was
      * recovered from as `$sourceClass` so it can hoist; null (an inline `validate()`) stays inline.
      *
      * `$keys` maps a PHP property name to the key the REQUEST accepts it under, for a source class
@@ -105,9 +122,12 @@ final class RecoveredRequest
      * own, and an input name is not an output name — so a caller that has one owes it here, or a
      * declaration written on the property will be looked for under a key the body doesn't publish.
      *
+     * @internal The shape of a fact is still a draft.
+     *
      * @param  array<string, string>  $keys
+     * @return list<Fact>
      */
-    public function apply(OperationDraft $operation, RouteContext $context, ValidationSchema $result, string $producer, ?string $sourceClass = null, array $keys = []): void
+    public function facts(RouteContext $context, ValidationSchema $result, string $producer, ?string $sourceClass = null, array $keys = []): array
     {
         foreach ($result->diagnostics as $diagnostic) {
             $context->components->addDiagnostic($diagnostic);
@@ -117,17 +137,14 @@ final class RecoveredRequest
 
         $contribution = Contribution::integration($producer, $context->actionSource());
 
-        // Recorded before the verb splits: the server validates either way, and a read verb's query
-        // parameters are no evidence of it, since other integrations write those without validating.
-        $operation->declareValidatesInput();
-
         if (! self::documentsBody($context)) {
-            $this->applyQueryParameters($operation, $result->withoutVariants(), $contribution);
-
-            return;
+            return array_map(
+                static fn (array $leaf): ParameterFact => ParameterFact::ofSchema('query', $leaf[0], $leaf[1], $leaf[2], $contribution),
+                self::queryLeaves($result->withoutVariants()->schema, []),
+            );
         }
 
-        $this->applyRequestBody($operation, $context, $result, $contribution, $sourceClass, $declaredRequired, $held);
+        return [$this->body($context, $result, $contribution, $sourceClass, $declaredRequired, $held)];
     }
 
     /**
@@ -393,7 +410,7 @@ final class RecoveredRequest
     /**
      * @param  list<BodyParameter>  $held  the type's declarations that wait for the split ({@see withDeclarations()})
      */
-    private function applyRequestBody(OperationDraft $operation, RouteContext $context, ValidationSchema $result, Contribution $contribution, ?string $sourceClass, bool $declaredRequired, array $held): void
+    private function body(RouteContext $context, ValidationSchema $result, Contribution $contribution, ?string $sourceClass, bool $declaredRequired, array $held): BodyFact
     {
         [$schema, $variants] = $this->bodySchema($context, $result, $sourceClass);
 
@@ -421,12 +438,7 @@ final class RecoveredRequest
             $schema = $this->hoisted($context, $schema, $class);
         }
 
-        $body = ['content' => [$result->mediaType => ['schema' => $schema]]];
-        if ($required) {
-            $body = ['required' => true] + $body;
-        }
-
-        $operation->set('requestBody', $body, $contribution);
+        return new BodyFact($schema, [$result->mediaType], $required, $contribution);
     }
 
     /**
@@ -504,87 +516,13 @@ final class RecoveredRequest
         return $context->attributes->all(BodyParameter::class) !== [];
     }
 
-    private function applyQueryParameters(OperationDraft $operation, ValidationSchema $result, Contribution $contribution): void
-    {
-        $members = new DeepObjectMembers($operation);
-
-        foreach (self::queryLeaves($result->schema, []) as [$name, $schema, $required]) {
-            // What the rules enforce goes beneath whatever description wins, so an author's own prose
-            // for the parameter keeps it.
-            [$schema, $note] = SchemaNotes::take($schema);
-
-            // A hint or a fact is an x-docuccino member, not a schema keyword — it travels on the draft
-            // rather than through the guard, which would publish it as a keyword of that name.
-            $docuccino = $schema['x-docuccino'] ?? null;
-            unset($schema['x-docuccino']);
-            /** @var array<string, mixed>|null $mock */
-            $mock = is_array($docuccino) && is_array($docuccino['mock'] ?? null) ? $docuccino['mock'] : null;
-            $facts = is_array($docuccino) && is_array($docuccino['facts'] ?? null) ? $docuccino['facts'] : [];
-
-            $member = $members->schemaFor($name);
-            if ($member !== null) {
-                // The container already publishes this value, so a parameter beside it would be the
-                // same value twice; description and requiredness belong where it lands. No `false` is
-                // stated: these rules name only the keys they validate.
-                $members->stateRequired($name, $required ? true : null);
-                if ($mock !== null) {
-                    $member->assignMock($mock);
-                }
-                foreach ($facts as $key => $fact) {
-                    $member->setDocuccinoFact((string) $key, $fact);
-                }
-                if ($note !== null) {
-                    $member->declareDescriptionNote($note, $contribution);
-                }
-
-                foreach ($schema as $keyword => $value) {
-                    $member->set((string) $keyword, $value, $contribution);
-                }
-
-                continue;
-            }
-
-            $parameter = $operation->parameter('query', $name);
-            $parameter->setRequired($required, $contribution);
-            if ($mock !== null) {
-                $parameter->schema()->assignMock($mock);
-            }
-            foreach ($facts as $key => $fact) {
-                $parameter->schema()->setDocuccinoFact((string) $key, $fact);
-            }
-
-            $description = $schema['description'] ?? null;
-            if (is_string($description)) {
-                $parameter->setDescription($description, $contribution);
-                unset($schema['description']);
-            }
-            if ($note !== null) {
-                $parameter->declareDescriptionNote($note, $contribution);
-            }
-
-            // A container can't be named as a bracketed leaf, so it has to say on the parameter itself
-            // that its members are bracketed — form (the query default) would document `?id=` for what is
-            // really `?items[0][id]=`.
-            if (self::isContainer($schema)) {
-                $parameter->set('style', 'deepObject', $contribution);
-                $parameter->set('explode', true, $contribution);
-            }
-
-            foreach ($schema as $keyword => $value) {
-                $parameter->schema()->set((string) $keyword, $value, $contribution);
-            }
-        }
-
-        $members->flush($contribution);
-    }
-
     /**
      * The query parameters an object schema flattens to, as `[name, schema, required]`. A nested field is
      * a bracketed leaf, because `filter.radius_lat` in validator syntax IS `filter[radius_lat]` on the
      * wire — which also puts it on the same parameter identity a bracketing integration writes, so the
      * two merge instead of duplicating. The bracketing is {@see FieldPath::toQueryName()}'s, so a guard
      * reads exactly the names written here; under a deepObject representation the leaf is a container
-     * member and {@see DeepObjectMembers} places it.
+     * member and {@see ParameterFact} places it.
      *
      * @param  array<array-key, mixed>  $schema
      * @param  list<string>  $prefix  the segments already descended through
@@ -621,22 +559,5 @@ final class RecoveredRequest
         }
 
         return $leaves;
-    }
-
-    /**
-     * Whether a schema describes a structure whose members ride in the query string as brackets.
-     *
-     * @param  array<array-key, mixed>  $schema
-     */
-    private static function isContainer(array $schema): bool
-    {
-        if (isset($schema['properties']) || isset($schema['items'])) {
-            return true;
-        }
-
-        $type = $schema['type'] ?? null;
-        $types = is_array($type) ? $type : [$type];
-
-        return in_array('object', $types, true) || in_array('array', $types, true);
     }
 }

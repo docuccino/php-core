@@ -6,6 +6,7 @@ use Docuccino\Core\Draft\OperationDraft;
 use Docuccino\Core\Extensions\Context\RepresentationPolicy;
 use Docuccino\Core\Extensions\Validation\DeepObjectMembers;
 use Docuccino\Core\Facts\AuthorizationFact;
+use Docuccino\Core\Facts\BodyFact;
 use Docuccino\Core\Facts\Fact;
 use Docuccino\Core\Facts\FactReader;
 use Docuccino\Core\Facts\OperationFact;
@@ -217,6 +218,7 @@ it('has every kind of fact answer for what takes it away and what renames it', f
     $a = ['$ref' => '#/components/schemas/A'];
     $kinds = [
         AuthorizationFact::KIND => ['removers' => [], 'naming' => []],
+        BodyFact::KIND => ['removers' => [], 'naming' => [new BodyFact($a, ['application/json'], true, $by), new BodyFact(['type' => 'object', 'properties' => ['a' => $a]], ['application/json'], true, $by)]],
         OperationFact::KIND => ['removers' => [], 'naming' => []],
         ParameterFact::KIND => ['removers' => ['removeParameter'], 'naming' => array_map(static fn (array $schema): Fact => new ParameterFact('query', 'token', $schema, null, $by), [
             $a, ['type' => 'array', 'items' => $a], ['type' => 'object', 'additionalProperties' => ['anyOf' => [['type' => 'null'], $a]]], ['type' => 'object', 'not' => $a],

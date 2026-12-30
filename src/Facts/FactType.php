@@ -53,9 +53,32 @@ final class FactType
             }
         }
 
+        return [...self::spelledOut($schema), 'constraints' => []];
+    }
+
+    /**
+     * A schema as the members of a fact that has no `constraints` beside its type.
+     *
+     * @param  array<string, mixed>  $schema
+     * @return array{type?: array<string, mixed>, schema?: array<string, mixed>|stdClass}
+     */
+    public static function whole(array $schema): array
+    {
+        ['constraints' => $constraints] = $said = self::toArray($schema);
+        unset($said['constraints']);
+
+        return $constraints === [] ? $said : self::spelledOut($schema);
+    }
+
+    /**
+     * @param  array<string, mixed>  $schema
+     * @return array{schema: array<string, mixed>|stdClass}
+     */
+    private static function spelledOut(array $schema): array
+    {
         $sent = LiteralObjects::spelled($schema, sent: true);
 
-        return ['schema' => $sent === [] ? new stdClass : $sent, 'constraints' => []];
+        return ['schema' => $sent === [] ? new stdClass : $sent];
     }
 
     /**

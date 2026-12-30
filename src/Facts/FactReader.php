@@ -34,6 +34,7 @@ final class FactReader
 
         return match ($kind) {
             ParameterFact::KIND => ParameterFactReader::read($fact, $at, $reader),
+            BodyFact::KIND => BodyFactReader::read($fact, $at, $reader),
             OperationFact::KIND => OperationFactReader::read($fact, $at, $reader),
             SecurityFact::KIND => SecurityFactReader::read($fact, $at, $reader),
             AuthorizationFact::KIND => AuthorizationFactReader::read($fact, $at, $reader),
@@ -57,7 +58,7 @@ final class FactReader
 
         return match ($fact['fact'] ?? null) {
             OperationFact::KIND, SecurityFact::KIND, AuthorizationFact::KIND => true,
-            ParameterFact::KIND => $affects === 'operation' || $affects === 'security',
+            BodyFact::KIND, ParameterFact::KIND => $affects === 'operation' || $affects === 'security',
             // It writes where its target says, whatever it says it affects.
             'openapi' => ! $another || ! is_string($fact['target'] ?? null) || preg_match(self::OTHER_TARGETS, $fact['target']) !== 1,
             default => ! $another,
