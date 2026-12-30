@@ -27,6 +27,8 @@ use Docuccino\Core\Facts\TypedFact;
 use Docuccino\Core\Identity\IdentityGenerator;
 use Docuccino\Core\Identity\OperationIdentities;
 use Docuccino\Core\Links\OperationLinks;
+use Docuccino\Core\Links\ResponseLinkAssembly;
+use Docuccino\Core\Lint\DocumentLint;
 use Docuccino\Core\Overlay\OverlayDocument;
 use Docuccino\Core\Patch\Contribution;
 use Docuccino\Core\SpecValidation\Finding;
@@ -101,7 +103,8 @@ final readonly class DocumentCompiler
     }
 
     /**
-     * The same for a facts bundle (docs/design/multi-language.md §4), as the JSON an adapter sent.
+     * The same for a facts bundle (docs/design/multi-language.md §4), as the JSON an adapter sent, with its
+     * operations linked ({@see linking()}).
      *
      * @param  list<OverlayDocument>  $overlays  this and the rest as {@see compile()} takes them
      * @param  list<DocumentTransformer>  $transformers
@@ -151,7 +154,34 @@ final readonly class DocumentCompiler
             help: 'Look there in what the adapter sent. It is misspelt, or this version of Docuccino does not read it.',
         ), $bundle->problems());
 
+        [$transformers, $collectors] = self::linking($transformers, $collectors);
+
         return $this->compile($document, $fragments, $components, [...$bundle->diagnostics(), ...$unread], $content, $overlays, $transformers, $collectors, $meanwhile);
+    }
+
+    /**
+     * The same with what joins the links among them: a new one, after everything that writes the document and before
+     * the lints that close the list. A caller that places its own, as a transformer and a collector, keeps that one.
+     *
+     * @param  list<DocumentTransformer>  $transformers
+     * @param  list<RouteNoteCollector>  $collectors
+     * @return array{list<DocumentTransformer>, list<RouteNoteCollector>}
+     */
+    private static function linking(array $transformers, array $collectors): array
+    {
+        $at = 0;
+        foreach ($transformers as $index => $transformer) {
+            if ($transformer instanceof ResponseLinkAssembly) {
+                return [$transformers, $collectors];
+            }
+            if (! $transformer instanceof DocumentLint) {
+                $at = $index + 1;
+            }
+        }
+
+        $links = new ResponseLinkAssembly;
+
+        return [[...array_slice($transformers, 0, $at), $links, ...array_slice($transformers, $at)], [...$collectors, $links]];
     }
 
     /**

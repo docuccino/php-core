@@ -2,14 +2,22 @@
 
 declare(strict_types=1);
 
+use Docuccino\Core\Diagnostics\Diagnostic;
 use Docuccino\Core\Document\UirDocument;
 use Docuccino\Core\Emit\EmitOptions;
 use Docuccino\Core\Emit\Formats;
 use Docuccino\Core\Emit\UirEmitter;
 use Docuccino\Core\Extensions\BuiltIn\SharedErrorResponses;
 use Docuccino\Core\Extensions\Context\DocumentConfig;
+use Docuccino\Core\Extensions\Context\DocumentContext;
+use Docuccino\Core\Extensions\Contracts\DocumentTransformer;
 use Docuccino\Core\Extensions\Contracts\RouteNoteCollector;
+use Docuccino\Core\Extensions\Document\UirDocumentDraft;
 use Docuccino\Core\Links\OperationLinks;
+use Docuccino\Core\Links\RenamedMembers;
+use Docuccino\Core\Links\ResponseLinkAssembly;
+use Docuccino\Core\Lint\DocumentLint;
+use Docuccino\Core\Lint\OperationIdStyleLint;
 use Docuccino\Core\Overlay\OverlayDocument;
 use Docuccino\Core\Pipeline\Assembler;
 use Docuccino\Core\Pipeline\DocumentCompiler;
@@ -138,6 +146,115 @@ it('publishes a response the application shares, and hands on what an operation 
         ->and($document['components']['responses']['Shared']['content']['application/json']['schema'])->toBe(['$ref' => '#/components/schemas/Ticket'])
         ->and(array_keys($collector->collected))->toBe(['GET /a'])
         ->and(OperationLinks::fromJson($collector->collected['GET /a'][0])->takes['a']->key)->toBe('id');
+});
+
+/**
+ * The example's operations, saying what they can be linked by: opening a ticket answers with its id, and showing one
+ * looks it up by that.
+ *
+ * @return array<string, mixed>
+ */
+$linked = static function (): array {
+    $operations = json_decode((string) file_get_contents(dirname(__DIR__, 4).'/docs/design/multi-language/examples/go.json'))->operations;
+    $said = [
+        'POST /tickets' => ['gives' => [['status' => '201', 'resource' => 'ticket', 'key' => 'id', 'pointer' => '/id']]],
+        'GET /tickets/{id}' => ['takes' => ['id' => ['resource' => 'ticket', 'key' => 'id']]],
+    ];
+    foreach ($operations as $operation) {
+        if (isset($said["{$operation->method} {$operation->path}"])) {
+            $operation->links = $said["{$operation->method} {$operation->path}"];
+        }
+    }
+
+    return ['operations' => $operations];
+};
+$toTicket = ['getTicket' => ['operationId' => 'getTicket', 'parameters' => ['id' => '$response.body#/id'], 'x-docuccino' => ['provenance' => [['producer' => 'inference', 'layer' => 'inference']]]]];
+
+// The ticket opened carries the id the other route takes, so a client can always follow it: no adapter has to ask.
+it('links the operations of a bundle with nothing else handed over', function (array $transformers) use ($sent, $settings, $compile, $linked, $toTicket): void {
+    $result = $compile($sent($linked()), $settings(), transformers: $transformers);
+    $paths = $result->document->toArray()['paths'];
+
+    expect($paths['/tickets']['post']['responses']['201']['links'] ?? null)->toBe($toTicket)
+        ->and(substr_count((string) json_encode($paths), '"links"'))->toBe(1)
+        ->and($result->diagnostics)->toEqual($compile($sent(), $settings(), transformers: $transformers)->diagnostics);
+})->with([
+    'no transformer' => [[]],
+    'one that writes' => [[new SharedErrorResponses]],
+    'a lint' => [[new OperationIdStyleLint]],
+]);
+
+it('links after what writes the document and before the lints that read it', function () use ($sent, $settings, $compile, $linked): void {
+    $seen = new ArrayObject;
+    $renames = new class implements DocumentTransformer
+    {
+        public function transform(UirDocumentDraft $document, DocumentContext $context): void
+        {
+            $doc = $document->toArray();
+            $doc['paths']['/tickets/{id}']['get']['operationId'] = 'readTicket';
+            $document->replace($doc);
+        }
+    };
+    $lint = new class($seen) implements DocumentLint
+    {
+        /** @param  ArrayObject<int, mixed>  $seen */
+        public function __construct(private readonly ArrayObject $seen) {}
+
+        public function transform(UirDocumentDraft $document, DocumentContext $context): void
+        {
+            $this->seen[] = array_keys($document->toArray()['paths']['/tickets']['post']['responses']['201']['links'] ?? []);
+        }
+    };
+    $compile($sent($linked()), $settings(), transformers: [$lint, $renames, $lint]);
+
+    expect($seen->getArrayCopy())->toBe([[], ['readTicket']]);
+});
+
+it('keeps the join a caller placed, and what it knows was renamed', function () use ($sent, $settings, $compile, $linked, $toTicket): void {
+    $renamed = new class implements RenamedMembers
+    {
+        /** @var array<string, array<string, true>> */
+        public array $members = [];
+
+        public function of(DocumentConfig $document): array
+        {
+            return $this->members;
+        }
+    };
+    $links = new ResponseLinkAssembly($renamed);
+    $bundle = $linked();
+    $bundle['operations'][0]->links['gives'][0]['body'] = 'Ticket';
+    $made = static function () use ($links, $compile, $sent, $settings, $bundle): ?array {
+        $links->forget();
+
+        return $compile($sent($bundle), $settings(), transformers: [$links], collectors: [$links])->document->toArray()['paths']['/tickets']['post']['responses']['201']['links'] ?? null;
+    };
+
+    expect($made())->toBe($toTicket);
+    $renamed->members = ['Other' => ['id' => true], 'Ticket' => ['subject' => true]];
+    expect($made())->toBe($toTicket);
+    // A second join, knowing of no rename, would have linked it all the same.
+    $renamed->members = ['Ticket' => ['id' => true]];
+    expect($made())->toBeNull();
+});
+
+it('leaves nothing of one bundle for the next', function () use ($sent, $settings, $linked): void {
+    $compiler = new DocumentCompiler(new Assembler('docuccino/go'), new Validator, '0.0.0');
+    $wrong = $linked();
+    $wrong['operations'][0]->links['declared'] = [['operation' => 'nowhere']];
+    $made = static function (array $with) use ($compiler, $sent, $settings): array {
+        $result = $compiler->compileBundle($sent($with), $settings());
+
+        return [(new UirEmitter)->emit($result->document), array_map(static fn (Diagnostic $diagnostic): string => $diagnostic->code, $result->diagnostics)];
+    };
+    $first = $made([]);
+    $second = $made($wrong);
+
+    // What the join has to report reaches the caller too.
+    expect($second[0])->toContain('"links"')
+        ->and($second[1])->toContain('response-link.unknown-operation')
+        ->and($made([]))->toBe($first)
+        ->and($first[0])->not->toContain('"links"');
 });
 
 it('hands over the finished document once', function () use ($sent, $settings, $compile): void {
