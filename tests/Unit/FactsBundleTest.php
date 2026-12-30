@@ -94,6 +94,13 @@ it('reads back every member of a fact', function (ParameterFact $fact) use ($bun
     'a default that is not checked' => [new ParameterFact('query', 'page', ['type' => 'integer', 'maximum' => 5], false, Contribution::integration('links'), default: 9, defaultUnchecked: true)],
     'a note in other words' => [new ParameterFact('query', 'token', ['type' => 'string'], true, Contribution::integration('links'), 'Two, with a comma.', ['a'], paraphrased: ['b', 'c'])],
     'keys in brackets' => [new ParameterFact('query', 'fields', ['type' => 'object', 'additionalProperties' => ['type' => 'string']], false, Contribution::integration('links'), bracketed: true)],
+    'values with a comma between them' => [new ParameterFact('query', 'sort', ['type' => 'array', 'items' => ['type' => 'string', 'enum' => ['a', '-a']]], false, Contribution::integration('links'), default: ['-a'], commaSeparated: true)],
+    'one key of an object' => [new ParameterFact('query', 'a[b', ['type' => 'array', 'items' => ['type' => 'string']], null, Contribution::integration('links'), 'The key.', ['One.'], ['x'], example: ['y'], commaSeparated: true, memberOf: 'filter')],
+    'one whose key may be left out' => [new ParameterFact('query', '_', ['type' => 'string'], false, Contribution::integration('links'), memberOf: 'fields', keyOptional: true)],
+    'a format declared to be none' => [new ParameterFact('query', 'token', null, null, Contribution::attribute(), format: '')],
+    'only a group' => [new ParameterFact('query', 'filter', null, false, Contribution::integration('links'), 'The filters.', group: true)],
+    'values with names and descriptions' => [new ParameterFact('query', 'sort', ['type' => 'array', 'items' => ['type' => 'string', 'enum' => ['0', '-0'], 'x-enumDescriptions' => ['0' => 'Up.', '-0' => 'Down.'], 'x-enum-descriptions' => ['Up.', 'Down.'], 'x-enum-varnames' => ['Up', 'Down'], 'x-enumNames' => ['Up', 'Down']]], false, Contribution::integration('links'))],
+    'values of which one has a description' => [new ParameterFact('query', 'sort', ['type' => 'string', 'enum' => ['a', 'b'], 'x-enum-descriptions' => ['', 'Two.']], false, Contribution::integration('links'))],
     'how its record is found' => [new ParameterFact('path', 'link', ['type' => 'string'], true, Contribution::inference(), binding: ['key' => 'slug', 'scopedTo' => 'team', 'withTrashed' => true])],
     'only what it is matched on' => [new ParameterFact('path', 'link', ['type' => 'string'], true, Contribution::inference(), binding: ['key' => 'slug'])],
     'a source with no line' => [new ParameterFact('query', 'token', ['type' => 'string'], true, Contribution::integration('links', new Source('app/Links.php')))],
@@ -231,6 +238,9 @@ it('leaves out a fact it cannot trust, and says which', function (array $members
     'a location that is a list' => [['affects' => ['query']], '.affects is not one this reads, which is path or query or header or cookie.'],
     'another location' => [['affects' => 'body'], '.affects is not one this reads, which is path or query or header or cookie.'],
     'a header no client can send' => [['affects' => 'header', 'name' => 'two words'], '.name is not a name a header can have.'],
+    'one key of a header' => [['affects' => 'header', 'memberOf' => 'filter'], '.memberOf is read of a query parameter alone.'],
+    'a group of headers' => [['affects' => 'header', 'group' => true], '.group is read of a query parameter alone.'],
+    'a group with a type of its own' => [['group' => true], '.group is said of what has a value of its own, and only its members have one.'],
     'a path with a part that may be left out' => [['affects' => 'path', 'presence' => 'optional'], '.presence is `optional`, and a path always has all its parameters.'],
     'no name' => [['name' => null], '.name is not text without control characters.'],
     'an empty name' => [['name' => ''], '.name is not text without control characters.'],
@@ -253,6 +263,49 @@ it('leaves out a fact it cannot trust, and says which', function (array $members
     'a layer by its rank' => [['layer' => 20], '.layer is not one an adapter may claim.'],
 ]);
 
+/** An author's word is published whatever it is, but a `parameter` of that name is one no reader accepts. */
+it('sends a parameter no request can carry as what it publishes, and says it is lost', function (ParameterFact $fact, string $name) use ($bundle): void {
+    $sent = $fact->toArray();
+    $read = FactsBundle::read($bundle(static function (array &$bundle) use ($sent): void {
+        $bundle['operations'][0]['facts'] = [$sent];
+    }));
+
+    expect($sent['value'])->toEqual(['in' => $fact->in, 'name' => $name, 'schema' => ['type' => 'string']])
+        ->and($read->facts('GET', '/links/{link}'))->toBe([])
+        ->and($read->problems())->toBe(['operations[0].facts[0] is a `openapi` fact, which is not read.']);
+})->with([
+    'a header of two words' => [new ParameterFact('header', 'Bad Name', ['type' => 'string'], false, Contribution::attribute()), 'Bad Name'],
+    'a query parameter with no name' => [new ParameterFact('query', '', ['type' => 'string'], false, Contribution::attribute()), ''],
+    'a filter with no name' => [new ParameterFact('query', '', ['type' => 'string'], false, Contribution::integration('links'), memberOf: 'filter'), 'filter[]'],
+]);
+
+it('reads the values of a list without the names or descriptions that are not one for each', function (array $beside, string $problem) use ($withFact, $only): void {
+    $read = FactsBundle::read($withFact(['constraints' => [['is' => 'oneOf', 'values' => ['a', 'b'], 'closed' => true, ...$beside]]]));
+
+    expect($only($read)->schema)->toBe(['type' => 'string', 'enum' => ['a', 'b']])
+        ->and($read->problems())->toBe(['operations[0].facts[0].constraints[0]'.$problem]);
+})->with([
+    'one name short' => [['names' => ['A']], '.names does not have one for each value.'],
+    'a name that is a number' => [['names' => ['A', 2]], '.names[1] is not text without control characters.'],
+    'one name for all' => [['names' => 'A'], '.names is not a list.'],
+    'one description short' => [['descriptions' => ['First.']], '.descriptions does not have one for each value.'],
+    'a description that is a number' => [['descriptions' => ['First.', 2]], '.descriptions[1] is not text.'],
+]);
+
+/** Later on only a whole parameter has its default held to its limits. */
+it('holds the unchecked default of a key to its limits', function (int $default, array $problems) use ($withFact, $only): void {
+    $read = FactsBundle::read($withFact([
+        'memberOf' => 'page', 'type' => ['kind' => 'scalar', 'scalar' => 'int'], 'constraints' => [['is' => 'maximum', 'value' => 10]], 'default' => $default, 'defaultUnchecked' => true,
+    ]));
+
+    expect($only($read)->default)->toBe($problems === [] ? $default : null)
+        ->and($only($read)->defaultUnchecked)->toBeFalse()
+        ->and($read->problems())->toBe(['operations[0].facts[0].defaultUnchecked is read of a whole parameter alone.', ...$problems]);
+})->with([
+    'within them' => [5, []],
+    'past them' => [500, ['operations[0].facts[0].default is past the limits of the type.']],
+]);
+
 it('publishes a fact without the part of it that cannot be trusted', function (array $sent, string $problem) use ($withFact, $only, $members): void {
     $read = FactsBundle::read($withFact($sent));
 
@@ -269,6 +322,9 @@ it('publishes a fact without the part of it that cannot be trusted', function (a
     'a default that is not known to be checked' => [['defaultUnchecked' => 'no'], '.defaultUnchecked is not true or false.'],
     'an example that is not in a list' => [['examples' => 'a'], '.examples is not a list.'],
     'keys sent some other way' => [['keys' => 'dots'], '.keys is not one this reads, which is brackets.'],
+    'a key that may be left out of nothing' => [['keyOptional' => true], '.keyOptional is read of one key of a parameter alone.'],
+    'a format that is not text' => [['constraints' => [['is' => 'format', 'value' => 1]]], '.constraints[0].value is not text without control characters.'],
+    'values with something else between them' => [['delimiter' => '|'], '.delimiter is not one this reads, which is ,.'],
     'a record a query does not name' => [['binding' => ['key' => 'slug']], '.binding is read of a path parameter alone.'],
     'a format that ends a line' => [['constraints' => [['is' => 'format', 'value' => "a\nb"]]], '.constraints[0].value is not text without control characters.'],
     'values that may not be all there are' => [['constraints' => [['is' => 'oneOf', 'values' => ['a'], 'closed' => false]]], '.constraints[0] does not say its values are all there are, so any is accepted.'],

@@ -265,7 +265,7 @@ final class FieldExample
      *
      * @param  array<string, mixed>  $keywords
      */
-    private static function rejection(array $keywords, mixed $value): ?string
+    public static function rejection(array $keywords, mixed $value): ?string
     {
         $encoded = json_encode($keywords);
         if ($encoded === false) {

@@ -3,6 +3,8 @@
 declare(strict_types=1);
 
 use Docuccino\Core\Draft\OperationDraft;
+use Docuccino\Core\Extensions\Context\RepresentationPolicy;
+use Docuccino\Core\Extensions\Validation\DeepObjectMembers;
 use Docuccino\Core\Facts\AuthorizationFact;
 use Docuccino\Core\Facts\Fact;
 use Docuccino\Core\Facts\FactReader;
@@ -34,8 +36,8 @@ afterEach(fn () => removeTemporaryDirectory($this->directory));
 $said = static fn (string $description, Contribution $by, string $name = 'token'): ParameterFact => new ParameterFact('query', $name, ['type' => 'string'], true, $by, $description);
 
 /** @param  list<Fact>  $facts */
-$stated = static function (array $facts): OperationDraft {
-    $operation = OperationDraft::keepingFacts();
+$stated = static function (array $facts, string $filters = 'bracketed'): OperationDraft {
+    $operation = OperationDraft::keepingFacts(new RepresentationPolicy(filterStyle: $filters));
     foreach ($facts as $fact) {
         $operation->state($fact);
     }
@@ -170,6 +172,29 @@ it('forgets what was stated about the members of a parameter that is taken away'
     expect(array_column($operation->facts(), 'name'))->toBe(['filter[own]', 'filter', 'filters'])
         ->and($stated($operation->facts())->freeze()->toArray())->toBe($operation->freeze()->toArray());
 });
+
+it('forgets what was stated about one key, or about all of them with the object', function (string $filters, string $removed, array $left) use ($stated): void {
+    $by = Contribution::integration('links');
+    $text = ['type' => 'string'];
+    $operation = $stated([
+        new ParameterFact('query', 'filter', null, false, $by, group: true),
+        new ParameterFact('query', 'status', $text, false, $by, memberOf: 'filter'),
+        new ParameterFact('query', 'a]b', $text, false, $by, memberOf: 'filter'),
+        new ParameterFact('query', '_', $text, false, $by, memberOf: 'fields', keyOptional: true),
+        new ParameterFact('query', 'status', $text, false, $by),
+    ], $filters);
+    $operation->removeParameter('query', $removed);
+    (new DeepObjectMembers($operation))->remove($removed);
+
+    expect(array_map(static fn (ParameterFact $fact): string => ltrim($fact->memberOf.'/'.$fact->name, '/'), $operation->facts()))->toBe($left)
+        ->and($stated($operation->facts(), $filters)->freeze()->toArray())->toBe($operation->freeze()->toArray());
+})->with([
+    'one key in an object' => ['deepObject', 'filter[status]', ['filter', 'filter/a]b', 'fields/_', 'status']],
+    'the object' => ['deepObject', 'filter', ['fields/_', 'status']],
+    'a parameter of the same name' => ['deepObject', 'status', ['filter', 'filter/status', 'filter/a]b', 'fields/_']],
+    'one key that is a parameter' => ['bracketed', 'filter[status]', ['filter', 'filter/a]b', 'fields/_', 'status']],
+    'one whose key is left out' => ['bracketed', 'fields', ['filter', 'filter/status', 'filter/a]b', 'status']],
+]);
 
 it('says which names are a member of a parameter, and makes none by asking', function (): void {
     $operation = new OperationDraft;

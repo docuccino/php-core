@@ -116,7 +116,8 @@ it('keeps an empty object, a whole float and an object keyed by numbers', functi
 it('keeps the id of a shape that stands for no type', function (array $held, string $sent) use ($bundle): void {
     $id = static fn (ComponentRegistry $components): array => array_values($components->schemaNodeIds(new IdentityGenerator));
     $components = new ComponentRegistry;
-    $components->registerSchema('Row', $held);
+    // In the slot its key has in the bundle, so that the row referring to `a` refers to itself on both sides.
+    $components->declareSchema('a', 'Row', $held, null, []);
     $read = new ComponentRegistry;
     $type = (new TypeDeclaration('Row', $held))->toArray();
     FactsBundle::read($bundle(['a' => $type]))->fileTypes($read);

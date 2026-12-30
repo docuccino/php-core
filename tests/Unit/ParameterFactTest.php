@@ -3,6 +3,8 @@
 declare(strict_types=1);
 
 use Docuccino\Core\Draft\OperationDraft;
+use Docuccino\Core\Extensions\Context\RepresentationPolicy;
+use Docuccino\Core\Extensions\Validation\DeepObjectMembers;
 use Docuccino\Core\Facts\ParameterFact;
 use Docuccino\Core\Patch\Contribution;
 use Docuccino\Core\Patch\Layer;
@@ -54,6 +56,8 @@ it('publishes each member where a reader of the document looks for it', function
     'an upper bound' => [['schema' => ['type' => 'integer', 'maximum' => 100]], ['schema', 'maximum'], 100],
     'an upper bound of 0' => [['schema' => ['type' => 'integer', 'maximum' => 0]], ['schema', 'maximum'], 0],
     'no upper bound' => [['schema' => ['type' => 'integer', 'minimum' => 1]], ['schema', 'maximum'], null],
+    'values with a comma between them' => [['schema' => ['type' => 'array'], 'commaSeparated' => true], ['style'], 'form'],
+    'and those in one value, not one each' => [['schema' => ['type' => 'array'], 'commaSeparated' => true], ['explode'], false],
     'a note and no description' => [['notes' => ['Send it whole.']], ['description'], 'Send it whole.'],
 ]);
 
@@ -94,3 +98,125 @@ it('adds what is found, and replaces it with what is declared', function (Contri
     'found' => [Contribution::integration('links'), ['type' => 'string', 'additionalProperties' => ['type' => 'string']]],
     'declared' => [Contribution::attribute(), ['type' => 'string']],
 ]);
+
+/**
+ * One set of facts and both ways to publish it. On the wire a key is `filter[a]=…` in either; OpenAPI says that of
+ * the whole object and never of the key, which is why an object has no place for a separator.
+ */
+$grouped = static function (string $filters) use ($fact): array {
+    $operation = new OperationDraft(new RepresentationPolicy(filterStyle: $filters));
+    foreach ([
+        $fact(['name' => 'filter', 'schema' => null, 'required' => false, 'description' => 'Filters.', 'group' => true]),
+        $fact(['name' => 'a', 'required' => false, 'description' => 'Of a. Once.', 'notes' => ['Once.'], 'example' => 'x', 'default' => 'y', 'format' => 'uuid', 'memberOf' => 'filter']),
+        $fact(['name' => 'b', 'schema' => ['type' => 'array', 'items' => ['type' => 'string']], 'commaSeparated' => true, 'memberOf' => 'filter']),
+        $fact(['name' => '_', 'required' => false, 'memberOf' => 'fields', 'keyOptional' => true]),
+        $fact(['name' => 'posts', 'required' => false, 'memberOf' => 'fields', 'keyOptional' => false]),
+        new ParameterFact('query', 'filter[a]', null, null, Contribution::attribute(), 'Of the author.'),
+    ] as $each) {
+        $operation->state($each);
+    }
+    $strip = static function (array $node) use (&$strip): array {
+        unset($node['x-docuccino']);
+
+        return array_map(static fn (mixed $value): mixed => is_array($value) ? $strip($value) : $value, $node);
+    };
+    $byName = [];
+    foreach (json_decode((string) json_encode($operation->freeze()->toArray()['parameters']), true) as $parameter) {
+        $byName[$parameter['name']] = $strip($parameter);
+    }
+
+    return $byName;
+};
+
+it('publishes each key as a parameter of its own', function () use ($grouped): void {
+    $text = ['type' => 'string'];
+
+    expect($grouped('bracketed'))->toEqual([
+        'filter[a]' => ['name' => 'filter[a]', 'in' => 'query', 'description' => "Of the author.\n\nOnce.", 'required' => false, 'example' => 'x', 'schema' => [...$text, 'format' => 'uuid', 'default' => 'y']],
+        'filter[b]' => ['name' => 'filter[b]', 'in' => 'query', 'required' => true, 'style' => 'form', 'explode' => false, 'schema' => ['type' => 'array', 'items' => $text]],
+        // The key may be left out, and this is the shorter way to send it.
+        'fields' => ['name' => 'fields', 'in' => 'query', 'required' => false, 'schema' => $text],
+        'fields[posts]' => ['name' => 'fields[posts]', 'in' => 'query', 'required' => false, 'schema' => $text],
+    ]);
+});
+
+it('publishes every key in one object', function () use ($grouped): void {
+    $text = ['type' => 'string'];
+    $sent = ['in' => 'query', 'style' => 'deepObject', 'explode' => true];
+
+    expect($grouped('deepObject'))->toEqual([
+        'filter' => [
+            ...$sent,
+            'name' => 'filter',
+            'description' => 'Filters.',
+            // Required, since a request has to send `b` in it.
+            'required' => true,
+            'schema' => [
+                'type' => 'object',
+                'properties' => [
+                    'a' => [...$text, 'format' => 'uuid', 'description' => "Of the author.\n\nOnce.", 'example' => 'x', 'default' => 'y'],
+                    'b' => ['type' => 'array', 'items' => $text],
+                ],
+                'required' => ['b'],
+            ],
+        ],
+        'fields' => [...$sent, 'name' => 'fields', 'schema' => ['type' => 'object', 'properties' => ['_' => $text, 'posts' => $text]]],
+    ]);
+});
+
+/** A key is optional already, so finding that it is must not stand in the way of a rule that requires it. */
+it('lets a rule require a key that was found to be optional', function () use ($fact): void {
+    $operation = new OperationDraft(new RepresentationPolicy(filterStyle: 'deepObject'));
+    $operation->state($fact(['name' => 'a', 'required' => false, 'memberOf' => 'filter']));
+    $members = new DeepObjectMembers($operation);
+    $members->stateRequired('filter[a]', true);
+    $members->flush(Contribution::integration('rules'));
+
+    expect($operation->freeze()->toArray()['parameters'][0]['schema']['required'])->toBe(['a']);
+});
+
+it('says where a key is published, in either layout', function (string $filters, string $parameter) use ($fact): void {
+    $operation = new OperationDraft(new RepresentationPolicy(filterStyle: $filters));
+    $operation->state($fact(['name' => 'a', 'memberOf' => 'filter']));
+
+    expect($operation->memberSchema('filter', 'a')?->resolvedField('type'))->toBe('string')
+        ->and($operation->memberSchema('filter', 'b'))->toBeNull()
+        ->and($operation->memberSchema('other', 'a'))->toBeNull()
+        ->and($operation->parameterKeys())->toBe(["query:{$parameter}"]);
+})->with([
+    'a parameter of its own' => ['bracketed', 'filter[a]'],
+    'in one object' => ['deepObject', 'filter'],
+]);
+
+/** An SDK needs an identifier for `-a`. A fact need not know that, unless the application has a name for it already. */
+it('names the values of a closed list as the document is set to', function (string $naming, array $schema, bool $declared, array $expected) use ($fact): void {
+    $operation = new OperationDraft(new RepresentationPolicy(enumNaming: $naming));
+    $operation->state($fact(['schema' => $schema, 'by' => $declared ? Contribution::attribute() : Contribution::integration('links')]));
+    $published = $operation->freeze()->toArray()['parameters'][0]['schema'];
+
+    expect(array_intersect_key($published['items'] ?? $published, ['x-enum-varnames' => 1, 'x-enumNames' => 1]))->toBe($expected);
+})->with(static function (): array {
+    $list = ['type' => 'string', 'enum' => ['a', '-a']];
+    $own = [...$list, 'x-enum-varnames' => ['Up', 'Down'], 'x-enumNames' => ['Up', 'Down']];
+
+    return [
+        'both ways' => ['names', $list, false, ['x-enum-varnames' => ['A', 'ADesc'], 'x-enumNames' => ['A', 'ADesc']]],
+        'the values in a list' => ['names', ['type' => 'array', 'items' => $list], false, ['x-enum-varnames' => ['A', 'ADesc'], 'x-enumNames' => ['A', 'ADesc']]],
+        'one way' => ['x-enumNames', $list, false, ['x-enumNames' => ['A', 'ADesc']]],
+        'no way' => ['none', $list, false, []],
+        'by names the application has' => ['x-enum-varnames', $own, false, ['x-enum-varnames' => ['Up', 'Down']]],
+        'by no name, though it has some' => ['none', $own, false, []],
+        'numbers, which make no name' => ['names', ['type' => 'integer', 'enum' => [1, 2]], false, []],
+        'as an author wrote it' => ['names', $list, true, []],
+    ];
+});
+
+it('keeps everything it says when it is given another schema', function (): void {
+    $fact = new ParameterFact('query', 'status', ['type' => 'string'], true, Contribution::integration('links'), 'Why', ['Note'], 'open', 'uuid', 'closed', ['min'], true, ['key' => 'slug'], true, true, 'filter', true, true);
+    foreach ((new ReflectionMethod(ParameterFact::class, '__construct'))->getParameters() as $parameter) {
+        // One left at its default here would be lost without this noticing.
+        expect($fact->{$parameter->getName()})->not->toBe($parameter->isDefaultValueAvailable() ? $parameter->getDefaultValue() : null, $parameter->getName());
+    }
+
+    expect(get_object_vars($fact->withSchema(['type' => 'integer'])))->toBe([...get_object_vars($fact), 'schema' => ['type' => 'integer']]);
+});

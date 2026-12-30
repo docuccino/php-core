@@ -26,7 +26,8 @@ use Docuccino\Core\TypeGrammar\DeclaredTypeParser;
  * whose own name holds a dot. That is the grammar the recovered body was assembled from, so the
  * declaration that patches one of its properties reads a name the way its producer wrote one.
  * Declarations are applied shallowest first, so a parent named by one is in place before a child named
- * by another, whichever order the two were written in.
+ * by another, whichever order the two were written in. Of several naming one field the first listed is
+ * the most specific, so it is written last and wins what it states.
  *
  * Where the field is already in the body, the declaration is written OVER it rather than in its place, by
  * the rule every declared shape follows ({@see SchemaKeywords::declaredOver()}): what it states wins, the
@@ -70,27 +71,30 @@ final class DeclaredBodyFields
      * name is read as written.
      *
      * @param  array<string, mixed>  $schema
-     * @param  list<BodyParameter>  $declarations
+     * @param  list<BodyParameter>  $declarations  most specific first
      * @return BodyFieldsResult
      */
     public function apply(array $schema, array $declarations, TypeSchemaConverter $converter, ?string $site = null, ?Source $source = null, ?string $routeSignature = null, ?ComponentRegistry $components = null, ?AttributeSet $written = null): array
     {
-        $required = false;
+        $required = [];
         $diagnostics = [];
 
-        foreach (self::shallowestFirst($declarations) as $declaration) {
+        foreach (self::inWritingOrder($declarations) as $declaration) {
             // A field the server insists on is a body the server insists on, however deep the field
             // sits — and only the top level of `required` is on the root schema to say so. A written
             // `required: false` says nothing about the body: the request still carries one.
             $documented = $this->write($schema, $declaration, $converter, $components, $site, $source, $routeSignature, $written?->fileOf($declaration), $diagnostics);
-            $required = $required || ($documented && $declaration->required === true);
+            if ($documented && $declaration->required !== null) {
+                $required[$declaration->name] = $declaration->required;
+            }
         }
 
-        return [$schema, $required, $diagnostics];
+        return [$schema, in_array(true, $required, true), $diagnostics];
     }
 
     /**
-     * The declarations with every parent ahead of its children, source order otherwise. A path descends
+     * The declarations with every parent ahead of its children, and those of one field most specific last,
+     * at the place of the first; source order otherwise. A path descends
      * into whatever its parent is by the time it runs, so leaving that to the order the declarations
      * happen to be written in would let a `#[BodyParameter('meta')]` replace the `meta` that a
      * `#[BodyParameter('meta.x')]` above it had just filled in.
@@ -98,10 +102,15 @@ final class DeclaredBodyFields
      * @param  list<BodyParameter>  $declarations
      * @return list<BodyParameter>
      */
-    private static function shallowestFirst(array $declarations): array
+    private static function inWritingOrder(array $declarations): array
     {
-        // Stable since PHP 8.0, which is what keeps two declarations at the same depth in the order
-        // their author wrote them.
+        $byName = [];
+        foreach ($declarations as $declaration) {
+            $byName[$declaration->name] = [$declaration, ...$byName[$declaration->name] ?? []];
+        }
+        $declarations = array_merge(...array_values($byName));
+
+        // Stable since PHP 8.0, which is what keeps two declarations at the same depth in that order.
         usort(
             $declarations,
             static fn (BodyParameter $a, BodyParameter $b): int => count(FieldPath::segments($a->name)) <=> count(FieldPath::segments($b->name)),

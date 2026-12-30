@@ -20,7 +20,7 @@ use stdClass;
 final class ValueReader
 {
     /** What may end up in an id or a name: something, and no control characters. */
-    private const string TEXT = '/\A[^\x00-\x1F\x7F-\x{9F}]+\z/u';
+    public const string TEXT = '/\A[^\x00-\x1F\x7F-\x{9F}]+\z/u';
 
     /** How many characters may end up in an id or a name. */
     public const int MAX_SPELLING = 512;
@@ -211,6 +211,22 @@ final class ValueReader
     public function names(mixed $value, string $at): ?array
     {
         return $this->items($value, $at, fn (mixed $item, string $at): ?string => $this->textAt($item, $at));
+    }
+
+    /**
+     * A list of what {@see optionalProse()} reads, or null and a problem.
+     *
+     * @return list<string>|null
+     */
+    public function proses(mixed $value, string $at): ?array
+    {
+        return $this->items($value, $at, function (mixed $item, string $at): ?string {
+            if (! is_string($item)) {
+                $this->report($at, 'is not text');
+            }
+
+            return is_string($item) ? $item : null;
+        });
     }
 
     /**

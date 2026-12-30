@@ -77,6 +77,34 @@ final class EnumDecoration
     }
 
     /**
+     * A type somebody stated, as a document publishes it: with the names its closed list came with, or else, where
+     * `$derive` allows it, with names made from the values.
+     *
+     * @param  array<string, mixed>  $schema
+     * @return array<string, mixed>
+     */
+    public static function named(array $schema, string $naming, bool $derive): array
+    {
+        if (is_array($schema['items'] ?? null)) {
+            $schema['items'] = self::named(Arr::stringKeyed($schema['items']), $naming, $derive);
+        }
+
+        $values = $schema['enum'] ?? null;
+        if (! is_array($values)) {
+            return $schema;
+        }
+
+        $every = self::namingKeys('names');
+        if (array_intersect_key($schema, array_flip($every)) !== []) {
+            return array_diff_key($schema, array_flip(array_diff($every, self::namingKeys($naming))));
+        }
+
+        $strings = array_values(array_filter($values, is_string(...)));
+
+        return $derive && count($strings) === count($values) ? self::apply($schema, $naming, ListValueNames::names($strings), []) : $schema;
+    }
+
+    /**
      * The values with each held once, and the name hints kept in step with them. Two identical values
      * are one value, so the first occurrence's name is the name of that value rather than a competing
      * claim — every caller derives its names from the values or from case names PHP already keeps

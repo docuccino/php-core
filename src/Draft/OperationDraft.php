@@ -6,6 +6,7 @@ namespace Docuccino\Core\Draft;
 
 use Docuccino\Core\Document\NodeExtension;
 use Docuccino\Core\Document\Operation;
+use Docuccino\Core\Extensions\Context\RepresentationPolicy;
 use Docuccino\Core\Extensions\Validation\DeepObjectMembers;
 use Docuccino\Core\Extensions\Validation\FieldPath;
 use Docuccino\Core\Facts\Fact;
@@ -87,8 +88,10 @@ final class OperationDraft
 
     private bool $validatesInput = false;
 
-    public function __construct()
-    {
+    /** @param  RepresentationPolicy  $representation  how the document publishes what is stated here */
+    public function __construct(
+        private readonly RepresentationPolicy $representation = new RepresentationPolicy,
+    ) {
         $this->guard = new PatchGuard;
         $this->descriptionNotes = new DescriptionNotes;
     }
@@ -98,9 +101,9 @@ final class OperationDraft
      *
      * @internal The shape of a fact is still a draft.
      */
-    public static function keepingFacts(): self
+    public static function keepingFacts(RepresentationPolicy $representation = new RepresentationPolicy): self
     {
-        $operation = new self;
+        $operation = new self($representation);
         $operation->facts = [];
 
         return $operation;
@@ -171,9 +174,14 @@ final class OperationDraft
                 return true;
             }
 
-            $stated = ParameterDraft::keyFor($fact->in, $fact->name);
+            if ($fact->memberOf !== null && $this->representation->filtersDeepObject()) {
+                return $fact->memberOf !== $name && ! self::isInside(FieldPath::toQueryName([$fact->memberOf, $fact->name]), $name);
+            }
 
-            return $stated !== $key && (isset($this->parameters[$stated]) || $in !== 'query' || ! self::isInside($fact->name, $name));
+            $published = $fact->parameterName();
+            $stated = ParameterDraft::keyFor($fact->in, $published);
+
+            return $stated !== $key && (isset($this->parameters[$stated]) || $in !== 'query' || ! self::isInside($published, $name));
         }));
     }
 
@@ -185,6 +193,37 @@ final class OperationDraft
     public function hasMember(string $name): bool
     {
         return (new DeepObjectMembers($this))->claims($name);
+    }
+
+    /**
+     * The schema one key of a query parameter is published with, wherever the document puts it: in one object, or on a
+     * parameter of its own. Null where it publishes none.
+     *
+     * @internal Asked by whoever states facts, which are still a draft.
+     */
+    public function memberSchema(string $of, string $name): ?SchemaDraft
+    {
+        $published = $this->representation->filtersDeepObject() ? $of : ParameterFact::memberName($of, $name);
+        if (! $this->hasParameter('query', $published)) {
+            return null;
+        }
+
+        $schema = $this->parameter('query', $published)->schema();
+        if ($published !== $of) {
+            return $schema;
+        }
+
+        return $schema->hasProperty($name) ? $schema->property($name) : null;
+    }
+
+    /**
+     * How the document publishes what is stated here.
+     *
+     * @internal Read by the facts: an adapter states what a request may send, whatever the document makes of it.
+     */
+    public function representation(): RepresentationPolicy
+    {
+        return $this->representation;
     }
 
     /** Whether one bracketed query name is under another, `filter[status]` under `filter`. */

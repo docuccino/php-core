@@ -219,10 +219,10 @@ final class ComponentRegistry
      * asked for, the identity behind it and that identity's namespace, and the bytes it publishes — the
      * last standing in for the identity a schema that names none doesn't have.
      *
-     * Stated ONCE because three readers owe each other agreement. {@see mergesInto()} decides whether
-     * two registrations are one component, {@see ComponentNames} decides what each is called, and
-     * {@see schemaNodeIds()} mints the id each publishes: two slots the first refuses to merge must end
-     * up with neither the same name nor the same id, and they do because all three read this.
+     * Three readers owe each other agreement. {@see mergesInto()} decides whether two registrations are
+     * one component, {@see ComponentNames} decides what each is called, and {@see schemaNodeIds()} mints
+     * the id each publishes: two slots the first refuses to merge must end up with neither the same name
+     * nor the same id. The last two outlive the build's slots, so they read {@see askedBodies()} instead.
      *
      * @param  array<string, mixed>  $schema
      * @return Claim
@@ -280,9 +280,8 @@ final class ComponentRegistry
      * ({@see IdentityGenerator::namedSchemaId()}); everything else answers with the rest of its claim
      * ({@see IdentityGenerator::componentSchemaId()}).
      *
-     * Minted off the same {@see claim()} {@see mergesInto()} decides on, which is the whole of why the
-     * two agree: two slots the registry refused to merge differ in that claim, so they cannot come to
-     * share an id.
+     * Two slots the registry refused to merge cannot come to share an id: they differ in an identity, in
+     * the name they asked for, or in what {@see askedBodies()} says of them.
      *
      * @internal
      *
@@ -290,11 +289,14 @@ final class ComponentRegistry
      */
     public function schemaNodeIds(IdentityGenerator $identity): array
     {
+        $bodies = $this->askedBodies('schemas');
+
         $ids = [];
-        foreach ($this->schemaClaims() as $slot => $claim) {
-            $ids[$slot] = $claim['identity'] !== null
-                ? $identity->namedSchemaId($claim['identity'])
-                : $identity->componentSchemaId($claim['base'], $this->schemas[$slot]);
+        foreach (array_keys($this->schemas) as $key) {
+            $slot = (string) $key;
+            $ids[$slot] = isset($this->schemaIds[$slot])
+                ? $identity->namedSchemaId($this->schemaIds[$slot])
+                : $identity->componentSchemaId($this->schemaBases[$slot] ?? $slot, $bodies[$slot]);
         }
 
         return $ids;
@@ -421,7 +423,7 @@ final class ComponentRegistry
 
         $settlement = ComponentNames::settlement(match ($bucket) {
             'schemas' => $this->schemaClaims(),
-            'responses' => $this->namedClaims($this->responses, $this->responseBases),
+            'responses' => $this->namedClaims($this->askedBodies('responses'), $this->responseBases),
             default => $this->namedClaims($this->securitySchemes, $this->securitySchemeBases),
         });
         $this->settlements[$bucket] = [$this->revision, $settlement];
@@ -430,18 +432,150 @@ final class ComponentRegistry
     }
 
     /**
-     * What every registered schema claims ({@see claim()}), by slot.
+     * What every registered schema claims, by slot. One with an identity is told apart by that alone, so only the
+     * others state their content.
      *
      * @return array<string, Claim>
      */
     private function schemaClaims(): array
     {
+        $bodies = $this->askedBodies('schemas');
+
         $claims = [];
-        foreach (array_keys($this->schemas) as $name) {
-            $claims[(string) $name] = $this->claimOf((string) $name);
+        foreach (array_keys($this->schemas) as $key) {
+            $slot = (string) $key;
+            $identity = $this->schemaIds[$slot] ?? null;
+            $claims[$slot] = [
+                'base' => $this->schemaBases[$slot] ?? $slot,
+                'identity' => $identity,
+                'namespace' => $this->namespaceOf($identity),
+                'content' => $identity === null ? Json::stable($bodies[$slot]) : '',
+            ];
         }
 
         return $claims;
+    }
+
+    /**
+     * The bodies of a bucket that name no identity, as names and ids read them: a slot is whatever the build met
+     * first, so each `$ref` is spelled as the name its component asked for. Two bodies that say the same that way
+     * refer to different components of one name, and are spelled with what those are instead.
+     *
+     * @param  'schemas'|'responses'  $bucket
+     * @return array<string, array<string, mixed>>
+     */
+    private function askedBodies(string $bucket): array
+    {
+        [$bodies, $bases] = $bucket === 'schemas'
+            ? [array_diff_key($this->schemas, $this->schemaIds), $this->schemaBases]
+            : [$this->responses, $this->responseBases];
+
+        $schemas = self::askedRenames($this->schemaBases);
+        $responses = self::askedRenames($this->responseBases);
+        if ($schemas === [] && $responses === []) {
+            return $bodies;
+        }
+
+        $alike = [];
+        foreach ($bodies as $slot => $body) {
+            $bodies[$slot] = ComponentNames::rename(ComponentNames::rename($body, $schemas), $responses, 'responses');
+            $alike[Json::stable([$bases[$slot] ?? $slot, $bodies[$slot]])][] = (string) $slot;
+        }
+
+        // A sibling asking for the same name may change what a body is called, so only the ones it ties with are spelled out.
+        $tied = array_merge(...array_values(array_filter($alike, static fn (array $slots): bool => count($slots) > 1)));
+
+        return array_replace($bodies, $this->spelledOut($bucket, $tied));
+    }
+
+    /**
+     * Each slot that is not the name asked for → that name.
+     *
+     * @param  array<string, string>  $bases
+     * @return array<string, string>
+     */
+    private static function askedRenames(array $bases): array
+    {
+        $renames = [];
+        foreach ($bases as $slot => $base) {
+            if ($base !== (string) $slot) {
+                $renames[$slot] = $base;
+            }
+        }
+
+        return $renames;
+    }
+
+    /**
+     * The bodies in some slots of a bucket, with each `$ref` spelled as what its component is: its identity, or where
+     * it has none a hash. That starts as the name it asked for and how many components it reaches, and each round
+     * hashes every body again with the hashes before it, so it sees one `$ref` further. A body is what it reads after
+     * two rounds for each one it reaches: enough to see them all, and nothing else in the document has a say in it.
+     *
+     * @param  'schemas'|'responses'  $bucket
+     * @param  list<string>  $slots
+     * @return array<string, array<string, mixed>>
+     */
+    private function spelledOut(string $bucket, array $slots): array
+    {
+        $reached = [];
+        foreach ($slots as $slot) {
+            $reached += $this->reachedFrom($bucket, $slot);
+        }
+
+        $spelled = ['schemas' => array_map(static fn (string $identity): string => '\\'.$identity, $this->schemaIds), 'responses' => []];
+        $starts = $rounds = [];
+        foreach ($reached as $key => [$kind, $slot]) {
+            $count = count($this->reachedFrom($kind, $slot));
+            $starts[$key] = (($kind === 'schemas' ? $this->schemaBases : $this->responseBases)[$slot] ?? $slot).' '.$count;
+            $spelled[$kind][$slot] = $starts[$key];
+            if ($kind === $bucket) {
+                $rounds[$slot] = 2 * $count;
+            }
+        }
+
+        $bodies = [];
+        for ($round = 1; $round <= max([0, ...$rounds]); $round++) {
+            $before = $spelled;
+            foreach ($reached as $key => [$kind, $slot, $body]) {
+                $body = ComponentNames::rename(ComponentNames::rename($body, $before['schemas']), $before['responses'], 'responses');
+                $spelled[$kind][$slot] = hash('sha256', Json::stable([$starts[$key], $body]));
+                if ($kind === $bucket && $round === $rounds[$slot]) {
+                    $bodies[$slot] = $body;
+                }
+            }
+        }
+
+        return array_intersect_key($bodies, array_flip($slots));
+    }
+
+    /**
+     * What a component leads to, itself included, as far as the first component with an identity on each way.
+     *
+     * @param  'schemas'|'responses'  $bucket
+     * @return array<string, array{'schemas'|'responses', string, array<string, mixed>}> bucket, slot and body
+     */
+    private function reachedFrom(string $bucket, string $slot): array
+    {
+        $reached = [];
+        /** @var list<array{'schemas'|'responses', string}> $pending */
+        $pending = [[$bucket, $slot]];
+        while ($pending !== []) {
+            [$kind, $slot] = array_pop($pending);
+            $body = $kind === 'schemas' ? $this->schemas[$slot] ?? null : $this->responses[$slot] ?? null;
+            if ($body === null || isset($reached[$kind.'/'.$slot]) || ($kind === 'schemas' && isset($this->schemaIds[$slot]))) {
+                continue;
+            }
+
+            $reached[$kind.'/'.$slot] = [$kind, $slot, $body];
+            foreach (['schemas', 'responses'] as $to) {
+                foreach (ComponentNames::referenced($body, $to) as $next) {
+                    $pending[] = [$to, $next];
+                }
+            }
+        }
+
+        return $reached;
     }
 
     /**

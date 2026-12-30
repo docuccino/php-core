@@ -15,10 +15,10 @@ use Docuccino\Core\Patch\Layer;
  */
 final class ParameterFactReader
 {
-    private const array MEMBERS = ['name', 'type', 'schema', 'presence', 'description', 'default', 'defaultUnchecked', 'examples', 'keys', 'binding', 'constraints'];
+    private const array MEMBERS = ['name', 'memberOf', 'keyOptional', 'group', 'type', 'schema', 'presence', 'description', 'default', 'defaultUnchecked', 'examples', 'keys', 'delimiter', 'binding', 'constraints'];
 
-    /** What may be a header's name, which is a token of RFC 9110. */
-    private const string TOKEN = '/\A[!#$%&\'*+.^_`|~0-9A-Za-z-]+\z/';
+    /** What is said of a parameter that a request sends a value for, which a group is not. */
+    private const array OF_ONE = ['memberOf', 'type', 'schema', 'default', 'defaultUnchecked', 'examples', 'keys', 'delimiter'];
 
     /** @param  array<array-key, mixed>  $fact */
     public static function read(array $fact, string $at, ValueReader $reader): ?ParameterFact
@@ -27,6 +27,7 @@ final class ParameterFactReader
 
         $in = $reader->oneOf($fact, 'affects', ['path', 'query', 'header', 'cookie'], $at);
         $name = $reader->text($fact, 'name', $at);
+        $memberOf = array_key_exists('memberOf', $fact) ? $reader->text($fact, 'memberOf', $at) : null;
         $literal = array_key_exists('schema', $fact);
         $typed = $literal || array_key_exists('type', $fact);
         $schema = match (true) {
@@ -37,7 +38,8 @@ final class ParameterFactReader
         $presence = array_key_exists('presence', $fact) ? $reader->oneOf($fact, 'presence', ['required', 'optional'], $at) : null;
         $by = $reader->contribution($fact, $at);
 
-        if ($in === null || $name === null || $by === null || ($typed && $schema === null) || ($presence === null && array_key_exists('presence', $fact))) {
+        if ($in === null || $name === null || $by === null || ($typed && $schema === null)
+            || ($presence === null && array_key_exists('presence', $fact)) || ($memberOf === null && array_key_exists('memberOf', $fact))) {
             return null;
         }
         if ($literal && array_key_exists('type', $fact)) {
@@ -45,7 +47,20 @@ final class ParameterFactReader
 
             return null;
         }
-        if ($in === 'header' && preg_match(self::TOKEN, $name) !== 1) {
+        $group = $reader->flag($fact, 'group', $at) === true;
+        foreach (['memberOf' => $memberOf !== null, 'group' => $group] as $member => $said) {
+            if ($said && $in !== 'query') {
+                $reader->report("{$at}.{$member}", 'is read of a query parameter alone');
+
+                return null;
+            }
+        }
+        if ($group && array_intersect_key($fact, array_flip(self::OF_ONE)) !== []) {
+            $reader->report($at.'.group', 'is said of what has a value of its own, and only its members have one');
+
+            return null;
+        }
+        if (! ParameterFact::canBeNamed($in, $name)) {
             $reader->report($at.'.name', 'is not a name a header can have');
 
             return null;
@@ -54,6 +69,13 @@ final class ParameterFactReader
             $reader->report($at.'.presence', 'is `optional`, and a path always has all its parameters');
 
             return null;
+        }
+
+        $unchecked = $reader->flag($fact, 'defaultUnchecked', $at) === true;
+        // Nothing holds a member's default to its limits later on, so it is held to them here.
+        $held = $unchecked && $memberOf !== null;
+        if ($held) {
+            $reader->report($at.'.defaultUnchecked', 'is read of a whole parameter alone');
         }
 
         $constraints = array_key_exists('constraints', $fact) ? $reader->list($fact['constraints'], $at.'.constraints') : [];
@@ -77,7 +99,8 @@ final class ParameterFactReader
                 }
             } elseif ($is === 'format' && $format === null) {
                 $reader->reportUnread($constraint, ['is', 'value'], $where);
-                $format = $reader->text($constraint, 'value', $where);
+                // Empty is one an author can declare, and it is published over what was found.
+                $format = ($constraint['value'] ?? null) === '' ? '' : $reader->text($constraint, 'value', $where);
             } else {
                 $schema = FactType::constrained($schema ?? [], $constraint, $where, $reader);
             }
@@ -91,13 +114,17 @@ final class ParameterFactReader
             by: $by,
             description: $reader->optionalProse($fact, 'description', $at),
             notes: $notes,
-            default: self::default($fact, $schema ?? [], $by->layer === Layer::Attribute, $at, $reader),
+            default: self::default($fact, $schema ?? [], $by->layer === Layer::Attribute, $held, $at, $reader),
             format: $format,
             example: self::example($fact, $at, $reader),
             paraphrased: $paraphrased,
-            bracketed: self::bracketed($fact, $in, $at, $reader),
+            bracketed: self::sent($fact, 'keys', 'brackets', $in, $at, $reader),
             binding: self::binding($fact, $in, $at, $reader),
-            defaultUnchecked: $reader->flag($fact, 'defaultUnchecked', $at) === true,
+            defaultUnchecked: $unchecked && ! $held,
+            commaSeparated: self::sent($fact, 'delimiter', ',', $in, $at, $reader),
+            memberOf: $memberOf,
+            keyOptional: self::keyOptional($fact, $at, $reader),
+            group: $group,
         );
     }
 
@@ -107,7 +134,7 @@ final class ParameterFactReader
      * @param  array<array-key, mixed>  $fact
      * @param  array<string, mixed>  $schema
      */
-    private static function default(array $fact, array $schema, bool $declared, string $at, ValueReader $reader): mixed
+    private static function default(array $fact, array $schema, bool $declared, bool $held, string $at, ValueReader $reader): mixed
     {
         if (! array_key_exists('default', $fact)) {
             return null;
@@ -115,6 +142,11 @@ final class ParameterFactReader
 
         if ($fact['default'] === null || (! $declared && SchemaKeywords::survivor($schema, 'default', $fact['default']) === null)) {
             $reader->report($at.'.default', 'is no value of the type');
+
+            return null;
+        }
+        if ($held && ! FactType::accepts($schema, $fact['default'])) {
+            $reader->report($at.'.default', 'is past the limits of the type');
 
             return null;
         }
@@ -133,19 +165,34 @@ final class ParameterFactReader
         return $examples[0] ?? null;
     }
 
-    /** @param  array<array-key, mixed>  $fact */
-    private static function bracketed(array $fact, string $in, string $at, ValueReader $reader): bool
+    /**
+     * Whether a member that says how the parts of a parameter are sent says the one way that is read.
+     *
+     * @param  array<array-key, mixed>  $fact
+     */
+    private static function sent(array $fact, string $member, string $way, string $in, string $at, ValueReader $reader): bool
     {
-        if (! array_key_exists('keys', $fact)) {
+        if (! array_key_exists($member, $fact)) {
             return false;
         }
-        if ($in !== 'query') {
-            $reader->report($at.'.keys', 'is read of a query parameter alone');
+        if ($in !== 'query' || ($member === 'keys' && array_key_exists('memberOf', $fact))) {
+            $reader->report("{$at}.{$member}", $in === 'query' ? 'is read of a whole parameter alone' : 'is read of a query parameter alone');
 
             return false;
         }
 
-        return $reader->oneOf($fact, 'keys', ['brackets'], $at) !== null;
+        return $reader->oneOf($fact, $member, [$way], $at) !== null;
+    }
+
+    /** @param  array<array-key, mixed>  $fact */
+    private static function keyOptional(array $fact, string $at, ValueReader $reader): bool
+    {
+        $optional = $reader->flag($fact, 'keyOptional', $at) === true;
+        if ($optional && ! array_key_exists('memberOf', $fact)) {
+            $reader->report($at.'.keyOptional', 'is read of one key of a parameter alone');
+        }
+
+        return $optional && array_key_exists('memberOf', $fact);
     }
 
     /**
