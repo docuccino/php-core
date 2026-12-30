@@ -45,6 +45,7 @@ it('publishes each part, and reads it back', function (array $parts, array $publ
     'a deprecation denied, which is not an absent one' => [['deprecated' => false], ['deprecated' => false]],
     'an internal one' => [['internal' => true], ['x-internal' => true]],
     'one that is not internal' => [['internal' => false], ['x-internal' => false]],
+    'where it is served from' => [['servers' => [['url' => 'https://{a}.example.com', 'description' => 'A.', 'variables' => ['a' => ['enum' => ['b'], 'default' => 'b', 'description' => 'B.']]]]], ['servers' => [['url' => 'https://{a}.example.com', 'description' => 'A.', 'variables' => ['a' => ['enum' => ['b'], 'default' => 'b', 'description' => 'B.']]]]]],
     'how to fill in the body' => [['requestDescription' => 'Send it whole.'], ['requestBody' => ['description' => 'Send it whole.']]],
 ]);
 
@@ -74,6 +75,11 @@ it('leaves out only the part it cannot read', function (string $part, mixed $sen
     'a tag that is not text' => ['tags', ['a', 1], '.tags[1] is not text without control characters.'],
     'a deprecation in words' => ['deprecated', 'yes', '.deprecated is not true or false.'],
     'a body described by a number' => ['requestDescription', 1, '.requestDescription is not text.'],
+    'servers that are none' => ['servers', [], '.servers is empty.'],
+    'a server that is a url' => ['servers', ['https://a.example.com'], '.servers[0] is not an object.'],
+    'a server with no url' => ['servers', [['description' => 'A.']], '.servers[0].url is not text without control characters.'],
+    'a server variable with no default' => ['servers', [['url' => 'https://{a}', 'variables' => ['a' => ['enum' => ['b']]]]], '.servers[0].variables.a is not a variable with a `default`, and an `enum` only where it is one of a few.'],
+    'a server variable that is one of none' => ['servers', [['url' => 'https://{a}', 'variables' => ['a' => ['enum' => [], 'default' => 'b']]]], '.servers[0].variables.a is not a variable with a `default`, and an `enum` only where it is one of a few.'],
     'a member nobody defined' => ['summery', 'a', ' has a `summery`, which is not read.'],
 ]);
 

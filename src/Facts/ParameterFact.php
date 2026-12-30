@@ -172,7 +172,10 @@ final readonly class ParameterFact implements TypedFact
             $parameter->set('style', 'form', $this->by);
             $parameter->set('explode', false, $this->by);
         }
-        $parameter->set('example', $this->example, $this->by);
+        $schema = $parameter->schema();
+        // An example of a type somebody nearer replaced is no example of the parameter.
+        $under = $schema->under(['example' => $this->example], $this->by);
+        $parameter->set('example', $under === null ? $this->example : $under['left']['example'] ?? null, $this->by);
         if ($this->binding !== null) {
             $parameter->setDocuccinoFact('routeBinding', $this->binding);
         }
@@ -180,11 +183,8 @@ final readonly class ParameterFact implements TypedFact
             $parameter->declareUncheckedDefault($this->default);
         }
 
-        $schema = $parameter->schema();
         if ($this->isDeclared()) {
-            $this->declareType($schema, $named);
-            $schema->set('format', $this->format, $this->by);
-            $schema->set('default', $this->default, $this->by);
+            $this->declareType($schema, $named, ['format' => $this->format, 'default' => $this->default]);
         } else {
             $this->addType($schema, $named);
             $schema->set('format', $this->format, $this->by);
@@ -236,12 +236,9 @@ final readonly class ParameterFact implements TypedFact
      */
     private function declareMember(SchemaDraft $member, ?array $type): void
     {
-        $this->declareType($member, $type);
-        $member->set('format', $this->format, $this->by);
+        $this->declareType($member, $type, ['format' => $this->format, 'default' => $this->default, 'example' => $this->example]);
         $member->set('description', $this->description, $this->by);
         $this->addNotes($member);
-        $member->set('default', $this->default, $this->by);
-        $member->set('example', $this->example, $this->by);
     }
 
     private function isDeclared(): bool
@@ -249,11 +246,15 @@ final readonly class ParameterFact implements TypedFact
         return $this->by->layer === Layer::Attribute;
     }
 
-    /** @param  array<string, mixed>|null  $type */
-    private function declareType(SchemaDraft $schema, ?array $type): void
+    /**
+     * @param  array<string, mixed>|null  $type
+     * @param  array<string, mixed>  $beside  what is said of that type, each null where it is not said
+     */
+    private function declareType(SchemaDraft $schema, ?array $type, array $beside): void
     {
+        $beside = array_filter($beside, static fn (mixed $value): bool => $value !== null);
         if ($type !== []) {
-            $schema->declareShape($type ?? [], $this->by);
+            $schema->declareShape(($type ?? []) + $beside, $this->by);
 
             return;
         }
@@ -263,6 +264,9 @@ final readonly class ParameterFact implements TypedFact
             if (! SchemaKeywords::saysNothingAboutTheInstance($keyword)) {
                 $schema->set($keyword, Remove::value(), $this->by);
             }
+        }
+        foreach ($beside as $keyword => $value) {
+            $schema->set($keyword, $value, $this->by);
         }
     }
 

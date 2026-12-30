@@ -7,8 +7,9 @@ namespace Docuccino\Core\Inference\DType;
 /**
  * The status of a response whose payload decides it by its own rules — a resource or a Data object the
  * framework renders through the object's own `toResponse()`, sending exactly what returning the object bare
- * sends. Only ever the status argument of a response type, where it says "place this as the payload would
- * be placed": the status is known, it is just the payload's rather than the call site's.
+ * sends. As the status argument of a response type it says "place this as the payload would be placed": the
+ * status is known, it is just the payload's rather than the call site's. After a status the code states, as
+ * the last argument, it says only that the object still renders itself, and is not merely encoded as JSON.
  */
 final readonly class PayloadStatusT extends DType
 {

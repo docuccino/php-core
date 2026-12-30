@@ -22,6 +22,7 @@ final readonly class OperationFact implements Fact
      * @param  bool|null  $internal  whether it is left out of what outsiders are shown
      * @param  string|null  $requestDescription  how to fill in this operation's body, which is not what the body's
      *                                           type says of itself. Published only where there is a body
+     * @param  list<array<string, mixed>>|null  $servers  the Server Objects it answers on, in place of the document's
      */
     public function __construct(
         public Contribution $by,
@@ -32,6 +33,7 @@ final readonly class OperationFact implements Fact
         public ?bool $deprecated = null,
         public ?bool $internal = null,
         public ?string $requestDescription = null,
+        public ?array $servers = null,
     ) {}
 
     public function saysNothing(): bool
@@ -48,6 +50,7 @@ final readonly class OperationFact implements Fact
         $operation->setDescription($this->description, $this->by);
         $operation->setDeprecated($this->deprecated, $this->by);
         $operation->set('x-internal', $this->internal, $this->by);
+        $operation->set('servers', $this->servers, $this->by);
 
         if ($this->requestDescription !== null) {
             $operation->declareRequestBodyDescription($this->requestDescription);
@@ -70,6 +73,7 @@ final readonly class OperationFact implements Fact
             'deprecated' => $this->deprecated,
             'internal' => $this->internal,
             'requestDescription' => $this->requestDescription,
+            'servers' => $this->servers,
         ], static fn (mixed $part): bool => $part !== null);
     }
 }

@@ -95,14 +95,22 @@ final class SchemaDraft
      * shape. A write that states no shape at all supersedes nothing.
      *
      * Retraction is a guarded write like any other, so it is bounded by precedence: an overlay-stated
-     * keyword survives an attribute-declared shape, and an equal layer can only shadow.
+     * keyword survives an attribute-declared shape. And a shape that stands already keeps out what it
+     * supersedes of one that cannot outrank it, whichever of the two is written first ({@see under()}).
      *
      * @param  array<string, mixed>  $schema
      */
     public function declareShape(array $schema, Contribution $by): void
     {
         $this->declaredBy = $by;
-        if (SchemaKeywords::statesShape($schema)) {
+        $under = $this->under($schema, $by);
+        if ($under !== null) {
+            foreach (array_diff_key($schema, $under['left']) as $keyword => $lost) {
+                // Taken out by the shape that stands, so the trail still says what was declared.
+                $this->guard->apply((string) $keyword, Remove::value(), $under['of']);
+            }
+            $schema = [...$schema, ...$under['left']];
+        } elseif (SchemaKeywords::statesShape($schema)) {
             $standing = $this->guard->resolved();
             foreach (SchemaKeywords::survivors($schema, $standing) as $keyword => $survivor) {
                 if ($survivor === null) {
@@ -125,6 +133,32 @@ final class SchemaDraft
         foreach ($schema as $keyword => $value) {
             $this->guard->apply((string) $keyword, $value, $by);
         }
+    }
+
+    /**
+     * What a shape standing here leaves of `$schema` as `$by` declares it, and whose shape it is; null where
+     * nothing `$by` cannot outrank states one.
+     *
+     * @internal
+     *
+     * @param  array<string, mixed>  $schema
+     * @return array{left: array<string, mixed>, of: Contribution}|null
+     */
+    public function under(array $schema, Contribution $by): ?array
+    {
+        $held = array_filter($this->guard->contributions(), static fn (array $said): bool => ! $by->outranks($said['by']));
+        $standing = array_map(static fn (array $said): mixed => $said['value'], $held);
+        if ($held === [] || ! SchemaKeywords::statesShape($standing)) {
+            return null;
+        }
+
+        $left = array_filter(SchemaKeywords::survivors($standing, $schema), static fn (?array $survivor): bool => $survivor !== null);
+        // A union says its types in its branches, and one that admits the format has nothing against it.
+        if (isset($schema['format']) && SchemaKeywords::admitsFormat($standing, $schema)) {
+            $left['format'] = [$schema['format']];
+        }
+
+        return ['left' => array_map(static fn (array $survivor): mixed => $survivor[0], $left), 'of' => $held[array_key_first($held)]['by']];
     }
 
     /**

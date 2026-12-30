@@ -15,7 +15,7 @@ final class OperationFactReader
     /** @param  array<array-key, mixed>  $fact */
     public static function read(array $fact, string $at, ValueReader $reader): ?OperationFact
     {
-        $reader->reportUnread($fact, [...FactReader::MEMBERS, 'operationId', 'summary', 'description', 'tags', 'deprecated', 'internal', 'requestDescription'], $at);
+        $reader->reportUnread($fact, [...FactReader::MEMBERS, 'operationId', 'summary', 'description', 'tags', 'deprecated', 'internal', 'requestDescription', 'servers'], $at);
 
         $affects = $reader->oneOf($fact, 'affects', ['operation'], $at);
         $by = $reader->contribution($fact, $at);
@@ -34,6 +34,50 @@ final class OperationFactReader
             deprecated: $reader->flag($fact, 'deprecated', $at),
             internal: $internal,
             requestDescription: $reader->optionalProse($fact, 'requestDescription', $at),
+            servers: array_key_exists('servers', $fact) ? self::servers($fact['servers'], $at.'.servers', $reader) : null,
         );
+    }
+
+    /** @return list<array<string, mixed>>|null */
+    private static function servers(mixed $value, string $at, ValueReader $reader): ?array
+    {
+        if ($value === []) {
+            $reader->report($at, 'is empty');
+
+            return null;
+        }
+
+        return $reader->items($value, $at, static function (mixed $sent, string $at) use ($reader): ?array {
+            $server = $reader->object($sent, $at);
+            if ($server === null || $reader->text($server, 'url', $at) === null) {
+                return null;
+            }
+            $reader->reportUnread($server, ['url', 'description', 'variables'], $at);
+
+            $variables = [];
+            foreach (array_key_exists('variables', $server) ? $reader->object($server['variables'], $at.'.variables') ?? [] : [] as $name => $variable) {
+                $variables[$name] = self::variable($variable, "{$at}.variables.{$name}", $reader);
+                if ($variables[$name] === null) {
+                    return null;
+                }
+            }
+
+            return array_filter(['url' => $server['url'], 'description' => $reader->optionalProse($server, 'description', $at), 'variables' => $variables], static fn (mixed $part): bool => $part !== null && $part !== []);
+        });
+    }
+
+    /** @return array<string, mixed>|null */
+    private static function variable(mixed $value, string $at, ValueReader $reader): ?array
+    {
+        $variable = $reader->object($value, $at);
+        $values = $variable === null || ! array_key_exists('enum', $variable) ? null : $reader->proses($variable['enum'], $at.'.enum');
+        if ($variable === null || ! is_string($variable['default'] ?? null) || $values === [] || ($values === null && array_key_exists('enum', $variable))) {
+            $reader->report($at, 'is not a variable with a `default`, and an `enum` only where it is one of a few');
+
+            return null;
+        }
+        $reader->reportUnread($variable, ['enum', 'default', 'description'], $at);
+
+        return array_filter(['enum' => $values, 'default' => $variable['default'], 'description' => $reader->optionalProse($variable, 'description', $at)], static fn (mixed $part): bool => $part !== null);
     }
 }

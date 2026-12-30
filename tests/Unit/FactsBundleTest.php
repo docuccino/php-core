@@ -173,11 +173,12 @@ it('tells operations apart by method, path and host', function () use ($bundle):
 
             return [...$first, ...$operation];
         };
+        $servers = ['fact' => 'operation', 'affects' => 'operation', 'producer' => 'fallback', 'layer' => 'fallback', 'servers' => [['url' => 'https://a.example.com']]];
         $bundle['operations'] = [
             $named('get', []),
             $named('post', ['method' => 'POST']),
-            $named('admin', ['host' => 'admin.example.com']),
-            $named('tenant', ['host' => '{tenant}.example.com']),
+            $named('admin', ['host' => 'admin.example.com', 'facts' => [...$named('admin', [])['facts'], $servers]]),
+            $named('tenant', ['host' => '{tenant}.example.com', 'facts' => [...$named('tenant', [])['facts'], $servers]]),
         ];
     }));
     $names = static fn (string $method, string $path, ?string $host = null): ?array => ($facts = $read->facts($method, $path, $host)) === null ? null : array_column($facts, 'name');

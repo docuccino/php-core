@@ -1,0 +1,189 @@
+<?php
+
+declare(strict_types=1);
+
+use Docuccino\Core\Document\UirDocument;
+use Docuccino\Core\Emit\EmitOptions;
+use Docuccino\Core\Emit\Formats;
+use Docuccino\Core\Emit\UirEmitter;
+use Docuccino\Core\Extensions\BuiltIn\SharedErrorResponses;
+use Docuccino\Core\Extensions\Context\DocumentConfig;
+use Docuccino\Core\Extensions\Contracts\RouteNoteCollector;
+use Docuccino\Core\Links\OperationLinks;
+use Docuccino\Core\Overlay\OverlayDocument;
+use Docuccino\Core\Pipeline\Assembler;
+use Docuccino\Core\Pipeline\DocumentCompiler;
+use Docuccino\Core\Pipeline\GenerationResult;
+use Docuccino\Core\SpecValidation\OpenApiMetaSchema;
+use Docuccino\Core\SpecValidation\Validator;
+
+/*
+ * Any adapter can have a document made: it sends the facts of an application as JSON, and nothing else about the
+ * application is asked. `examples/go.json` is written by hand, as an adapter for Go would send it.
+ */
+
+/** @param  array<string, mixed>  $with  what to put in place of the example's own members */
+$sent = static fn (array $with = []): string => (string) json_encode([
+    ...(array) json_decode((string) file_get_contents(dirname(__DIR__, 4).'/docs/design/multi-language/examples/go.json')),
+    ...$with,
+]);
+
+$settings = static fn (mixed ...$more): DocumentConfig => new DocumentConfig('default', ['title' => 'Helpdesk', 'version' => '1.0.0'], ...$more);
+
+$compile = static fn (string $json, DocumentConfig $document, mixed ...$more): GenerationResult => (new DocumentCompiler(new Assembler('docuccino/go'), new Validator, '0.0.0'))
+    ->compileBundle($json, $document, ...['transformers' => [new SharedErrorResponses], ...$more]);
+
+/** @param  list<array<string, mixed>>  $facts */
+$operation = static fn (array $facts, array $more = []): array => ['operations' => [['method' => 'GET', 'path' => '/a', 'security' => [], 'authorization' => [], 'facts' => $facts, ...$more]]];
+$answer = ['fact' => 'response', 'affects' => 'response:200', 'producer' => 'inference', 'layer' => 'inference', 'status' => 200];
+
+it('makes a valid OpenAPI document of what a Go application sends', function (string $format) use ($sent, $settings, $compile): void {
+    $result = $compile($sent(), $settings());
+
+    expect(OpenApiMetaSchema::findings($format, json_decode(Formats::emit($format, $result->document, new EmitOptions)->output)))->toBe([])
+        // What the adapter reported itself, and nothing the core could not read.
+        ->and(array_column(array_map(static fn ($diagnostic): array => $diagnostic->toArray(), $result->diagnostics), 'code'))->toBe(['go.handler-opaque']);
+})->with(array_keys(OpenApiMetaSchema::SCHEMAS));
+
+it('publishes everything it was sent', function () use ($sent, $settings, $compile): void {
+    $document = json_decode(Formats::emit('openapi-3.1', $compile($sent(), $settings())->document, new EmitOptions)->output, true);
+    $schema = static fn (string $name): array => ['$ref' => '#/components/schemas/'.$name];
+    [$list, $create] = [$document['paths']['/tickets']['get'], $document['paths']['/tickets']['post']];
+
+    expect(array_map(array_keys(...), $document['paths']))->toBe(['/tickets' => ['get', 'post'], '/tickets/{id}' => ['get']])
+        ->and($document['info']['title'])->toBe('Helpdesk')
+        ->and($list['tags'])->toBe(['Tickets'])
+        ->and($list['security'])->toBe([['bearerAuth' => []]])
+        ->and(array_column($list['parameters'], 'schema', 'name'))->toBe(['page' => ['type' => 'integer', 'default' => 1, 'minimum' => 1], 'status' => $schema('Status')])
+        ->and($list['responses']['200']['content']['application/json']['schema'])->toBe($schema('TicketPage'))
+        // One error that two operations answer alike is shared.
+        ->and($list['responses']['401'])->toBe($create['responses']['401'])->toHaveKey('$ref')
+        ->and($create['requestBody']['content']['application/json']['schema'])->toBe($schema('NewTicket'))
+        ->and($create['responses']['422']['content']['application/problem+json']['schema'])->toBe($schema('Problem'))
+        ->and($document['paths']['/tickets/{id}']['get'])->not->toHaveKey('security')
+        ->and($document['webhooks']['ticket.closed']['post']['requestBody']['content']['application/json']['schema'])->toBe($schema('Ticket'))
+        ->and(array_keys($document['components']['schemas']))->toBe(['NewTicket', 'Problem', 'Status', 'Ticket', 'TicketPage'])
+        ->and($document['components']['schemas']['TicketPage']['properties']['data'])->toBe(['type' => 'array', 'items' => $schema('Ticket')])
+        ->and($document['components']['schemas']['Status']['enum'])->toBe(['open', 'closed'])
+        ->and($document['components']['securitySchemes'])->toBe(['bearerAuth' => ['scheme' => 'bearer', 'type' => 'http']]);
+});
+
+it('makes the same document whatever order the operations and types are sent in', function () use ($sent, $settings, $compile): void {
+    $bundle = (array) json_decode($sent());
+    $turned = $sent(['operations' => array_reverse($bundle['operations']), 'types' => array_reverse((array) $bundle['types'])]);
+    $bytes = static fn (string $json): string => (new UirEmitter)->emit($compile($json, $settings())->document);
+
+    expect($turned)->not->toBe($sent())->and($bytes($turned))->toBe($bytes($sent()));
+});
+
+it('follows the settings of the document', function () use ($sent, $settings, $compile): void {
+    $document = $compile($sent(), $settings(
+        security: ['schemes' => ['bearerAuth' => ['type' => 'http', 'scheme' => 'bearer', 'bearerFormat' => 'JWT']]],
+        tags: ['default_strategy' => 'none'],
+    ))->document->toArray();
+
+    expect($document['components']['securitySchemes']['bearerAuth'])->toHaveKey('bearerFormat', 'JWT')
+        ->and($document['paths']['/tickets']['get'])->not->toHaveKey('tags');
+});
+
+it('keeps the tags an adapter states over the group it sends', function () use ($sent, $settings, $compile, $operation, $answer): void {
+    $tagged = ['fact' => 'operation', 'affects' => 'operation', 'producer' => 'fallback', 'layer' => 'fallback', 'tags' => ['Stated']];
+    $document = $compile($sent($operation([$tagged, $answer], ['group' => 'Group'])), $settings())->document->toArray();
+
+    expect($document['paths']['/a']['get']['tags'])->toBe(['Stated']);
+});
+
+it('leaves out an operation it cannot be sure of, and says so', function () use ($sent, $settings, $compile, $operation, $answer): void {
+    $result = $compile($sent($operation([$answer, ['fact' => 'tenancy', 'affects' => 'security']])), $settings());
+
+    expect($result->document->toArray()['paths'])->toBe([])
+        ->and(array_map(static fn ($diagnostic): string => $diagnostic->code.' '.$diagnostic->severity->value, $result->diagnostics))->toContain('facts.unread warning');
+});
+
+it('asks for the security the document asks for where an operation names none', function () use ($sent, $settings, $compile, $operation, $answer): void {
+    $document = $settings(security: ['document' => [['bearerAuth' => []]]]);
+    $paths = static fn (array $security): array => array_keys($compile($sent($operation([$answer], ['security' => $security])), $document)->document->toArray()['paths']);
+
+    // An adapter that says anybody may call it knows of no such setting, so neither is believed.
+    expect($paths([(object) ['bearerAuth' => []]]))->toBe(['/a'])
+        ->and($paths([]))->toBe([]);
+});
+
+it('publishes a response the application shares, and hands on what an operation is linked by', function () use ($sent, $settings, $compile, $operation, $answer): void {
+    $collector = new class implements RouteNoteCollector
+    {
+        /** @var array<string, list<string>> */
+        public array $collected = [];
+
+        public function channel(): string
+        {
+            return OperationLinks::CHANNEL;
+        }
+
+        public function forget(): void {}
+
+        public function collect(string $key, array $values): void
+        {
+            $this->collected[$key] = $values;
+        }
+    };
+    $links = ['takes' => ['a' => ['resource' => 'A', 'key' => 'id']]];
+    $ticket = '#/components/schemas/example.com~1helpdesk~1tickets.Ticket';
+    $document = $compile($sent([
+        'responses' => ['Shared' => ['description' => 'Shared.', 'content' => ['application/json' => ['schema' => ['$ref' => $ticket]]]]],
+        ...$operation([[...$answer, 'sharedResponse' => 'Shared']], ['links' => $links]),
+    ]), $settings(), collectors: [$collector])->document->toArray();
+
+    expect($document['paths']['/a']['get']['responses']['200']['$ref'])->toBe('#/components/responses/Shared')
+        ->and($document['components']['responses']['Shared']['content']['application/json']['schema'])->toBe(['$ref' => '#/components/schemas/Ticket'])
+        ->and(array_keys($collector->collected))->toBe(['GET /a'])
+        ->and(OperationLinks::fromJson($collector->collected['GET /a'][0])->takes['a']->key)->toBe('id');
+});
+
+it('hands over the finished document once', function () use ($sent, $settings, $compile): void {
+    $handed = [];
+    $result = $compile($sent(), $settings(), meanwhile: static function (UirDocument $document) use (&$handed): void {
+        $handed[] = $document;
+    });
+
+    expect($handed)->toBe([$result->document]);
+});
+
+it('describes every answer, as OpenAPI requires, by its status where no fact does', function (array $facts, array $descriptions) use ($sent, $settings, $compile, $operation): void {
+    $document = $compile($sent($operation($facts)), $settings())->document;
+
+    expect(array_column($document->toArray()['paths']['/a']['get']['responses'], 'description'))->toBe($descriptions)
+        ->and(OpenApiMetaSchema::findings('openapi-3.1', json_decode(Formats::emit('openapi-3.1', $document, new EmitOptions)->output)))->toBe([]);
+})->with([
+    'an answer' => [[$answer], ['OK']],
+    'an error' => [[$answer, [...$answer, 'fact' => 'error', 'affects' => 'response:404', 'status' => 404]], ['OK', 'Not Found']],
+    'one of any status' => [[[...$answer, 'affects' => 'response:default', 'status' => 'default']], ['Response']],
+    'one only an example names' => [[[...$answer, 'fact' => 'response.examples', 'mediaType' => 'application/json', 'examples' => ['a' => ['value' => 1]]]], ['OK']],
+    'one described in a later fact' => [[$answer, [...$answer, 'description' => 'Written.']], ['Written.']],
+]);
+
+it('applies the overlays of the document', function () use ($sent, $settings, $compile): void {
+    $overlay = OverlayDocument::fromArray(['overlay' => '1.0.0', 'info' => ['title' => 'O', 'version' => '1'], 'actions' => [['target' => '$.info', 'update' => ['title' => 'Overlaid']]]]);
+
+    expect($compile($sent(), $settings(), overlays: [$overlay])->document->toArray()['info']['title'])->toBe('Overlaid');
+});
+
+it('publishes the same one of two hosts on a path whichever is sent first', function () use ($sent, $settings, $compile, $operation, $answer): void {
+    $servers = static fn (string $host): array => ['fact' => 'operation', 'affects' => 'operation', 'producer' => 'fallback', 'layer' => 'fallback', 'servers' => [['url' => 'https://'.$host]]];
+    [$a, $b] = array_map(static fn (string $host): array => $operation([$answer, $servers($host)], ['host' => $host])['operations'][0], ['a.example.com', 'b.example.com']);
+    $build = static function (array $operations) use ($sent, $settings, $compile): array {
+        $result = $compile($sent(['operations' => $operations]), $settings());
+
+        return [$result->document->toArray(), array_map(static fn ($diagnostic): array => $diagnostic->toArray(), $result->diagnostics)];
+    };
+
+    expect($build([$b, $a]))->toBe($build([$a, $b]))
+        ->and($build([$b, $a])[0]['paths']['/a']['get']['servers'])->toBe([['url' => 'https://a.example.com']]);
+});
+
+it('says so where it cannot publish the host an operation is on', function () use ($sent, $settings, $compile, $operation, $answer): void {
+    $result = $compile($sent($operation([$answer], ['host' => 'a.example.com'])), $settings());
+
+    expect($result->document->toArray()['paths']['/a']['get'])->not->toHaveKey('servers')
+        ->and(implode(' ', array_map(static fn ($diagnostic): string => $diagnostic->message, $result->diagnostics)))->toContain('operations[0].host is not published');
+});

@@ -135,6 +135,28 @@ final class FactsBundle
     }
 
     /**
+     * Each operation {@see facts()} answers for, by method, path and host, whatever order they were sent in.
+     *
+     * @return list<array{method: string, path: string, host: string|null, facts: list<Fact>}>
+     */
+    public function operations(): array
+    {
+        $operations = [];
+        foreach ($this->operations as $method => $paths) {
+            foreach ($paths as $path => $hosts) {
+                foreach ($hosts as $host => $operation) {
+                    if ($operation !== null && str_starts_with($path, '/')) {
+                        $operations["{$method} {$path}\0{$host}"] = ['method' => $method, 'path' => $path, 'host' => $host === '' ? null : (string) $host, 'facts' => array_values($operation['facts'])];
+                    }
+                }
+            }
+        }
+        ksort($operations, SORT_STRING);
+
+        return array_values($operations);
+    }
+
+    /**
      * Everything a bundle says about one operation, in the order it says it. Which of two wins is the draft's to decide.
      *
      * Null is not an operation with nothing to say: the bundle has none here, or has one it cannot be sure who may
@@ -479,6 +501,10 @@ final class FactsBundle
 
                 return null;
             }
+        }
+
+        if ($host !== null && array_filter($facts, static fn (Fact $fact): bool => $fact instanceof OperationFact && $fact->servers !== null) === []) {
+            $this->reader->report($at.'.host', 'is not published, as no `operation` fact states the `servers` it is on');
         }
 
         return ['facts' => $this->withPathsRequired($facts, $at.'.facts'), 'unread' => $unread, 'group' => $this->reader->optionalText($operation, 'group', $at),

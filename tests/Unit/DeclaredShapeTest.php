@@ -189,6 +189,66 @@ it('keeps a schema-level annotation whatever shape is declared', function (): vo
         ))->toBe(['type' => 'string', '$schema' => 'https://json-schema.org/draft/2020-12/schema', '$comment' => 'internal']);
 });
 
+it('keeps what a standing shape supersedes out of one that cannot outrank it', function (array $nearest, array $further, array $expected): void {
+    // The first writer at a layer holds what it states, so the second may only add to it, and what it adds
+    // has to be true of the first one's type: the two halves of one rule, whichever is written first.
+    $attribute = Contribution::attribute();
+    $written = frozenShape($nearest, $further, $attribute, $attribute);
+    $over = frozenShape($further, $nearest);
+
+    expect($written)->toBe($expected)
+        ->and($written)->toEqual($over);
+})->with([
+    'an object under a string' => [['type' => 'string'], ['type' => 'object', 'properties' => ['a' => ['type' => 'integer']], 'required' => ['a']], ['type' => 'string']],
+    'an object under a $ref' => [['$ref' => '#/components/schemas/Widget'], ['type' => 'object', 'properties' => ['a' => ['type' => 'integer']]], ['$ref' => '#/components/schemas/Widget']],
+    'a $ref under an object' => [['type' => 'object', 'additionalProperties' => true], ['$ref' => '#/components/schemas/Widget'], ['type' => 'object', 'additionalProperties' => true]],
+    'a format of another type' => [['type' => 'integer'], ['type' => ['string', 'null'], 'format' => 'email'], ['type' => 'integer']],
+    'a length under the same type' => [['type' => 'string'], ['type' => 'string', 'minLength' => 3], ['type' => 'string', 'minLength' => 3]],
+    'the values the type holds' => [['type' => 'integer'], ['type' => ['string', 'integer'], 'enum' => ['a', 1]], ['type' => 'integer', 'enum' => [1]]],
+    'an annotation' => [['type' => 'string'], ['type' => 'object', 'description' => 'Said.', 'properties' => ['a' => ['type' => 'integer']]], ['type' => 'string', 'description' => 'Said.']],
+]);
+
+it('reads the types of a union, an enum or a constant as it does a type', function (array $nearest, array $further, array $expected): void {
+    // `"a"|"b"` is text though no `type` says so: what is true of text stays beside it, and what is not goes.
+    $attribute = Contribution::attribute();
+
+    expect(frozenShape($nearest, $further, $attribute, $attribute))->toBe($expected);
+})->with(function () {
+    $letters = ['anyOf' => [['type' => 'string', 'const' => 'a'], ['type' => 'string', 'const' => 'b']]];
+    $reference = ['$ref' => '#/components/schemas/Widget'];
+
+    return [
+        'a format of the same union' => [$letters, [...$letters, 'format' => 'uuid'], [...$letters, 'format' => 'uuid']],
+        'a format alone, under a union' => [$letters, ['format' => 'uuid'], [...$letters, 'format' => 'uuid']],
+        'a format of text, under a union of text' => [$letters, ['type' => 'string', 'format' => 'uuid'], [...$letters, 'format' => 'uuid']],
+        'a format of a number, under a union of text' => [$letters, ['type' => 'integer', 'format' => 'int32'], $letters],
+        'a format of a union, under a number' => [['type' => 'integer'], [...$letters, 'format' => 'uuid'], ['type' => 'integer']],
+        'a format of an enum, under a number' => [['type' => 'integer'], ['enum' => ['a'], 'format' => 'uuid'], ['type' => 'integer']],
+        'a format alone, under an object' => [['type' => 'object'], ['format' => 'uuid'], ['type' => 'object']],
+        'a format alone, under a reference' => [$reference, ['format' => 'uuid'], [...$reference, 'format' => 'uuid']],
+        'a format of text, under a reference' => [$reference, ['type' => 'string', 'format' => 'uuid'], $reference],
+        'an example and a default of a number, under a union of text' => [$letters, ['type' => 'integer', 'default' => 3, 'example' => 5], $letters],
+        'an example of text, under a constant' => [['const' => 1, '$ref' => '#/x'], ['type' => 'string', 'example' => 'a'], ['const' => 1, '$ref' => '#/x']],
+        // A branch that points elsewhere may be anything, so nothing is known against the value.
+        'an example under a union with a reference' => [['anyOf' => [$reference, ['type' => 'null']]], ['type' => 'integer', 'example' => 5], ['anyOf' => [$reference, ['type' => 'null']], 'example' => 5]],
+    ];
+});
+
+it('takes nothing from a lower layer for a declaration that does not win', function (): void {
+    // The inferred length is true of the string that is published; only the losing declaration's type denies it.
+    $draft = new SchemaDraft;
+    $draft->set('type', 'string', Contribution::inference());
+    $draft->set('maxLength', 5, Contribution::inference());
+    $draft->declareShape(['type' => 'string'], Contribution::attribute());
+    $draft->declareShape(['type' => 'object', 'properties' => ['a' => ['type' => 'integer']]], Contribution::attribute());
+
+    $frozen = $draft->freeze()->toArray();
+
+    expect(array_diff_key($frozen, ['x-docuccino' => true]))->toBe(['type' => 'string', 'maxLength' => 5])
+        // What did not win is still in the trail.
+        ->and(json_encode($frozen['x-docuccino']))->toContain('"field":"properties"');
+});
+
 it('takes the nested property drafts with the shape they belonged to', function (): void {
     // `properties` has two halves — the keyword and the nested drafts, which freeze() publishes over it.
     // A shape that supersedes the keyword has to take the drafts too, or the declared body loses to the

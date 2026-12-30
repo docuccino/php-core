@@ -9,19 +9,34 @@ use Docuccino\Core\Content\CompiledContent;
 use Docuccino\Core\Diagnostics\Diagnostic;
 use Docuccino\Core\Diagnostics\DiagnosticCollector;
 use Docuccino\Core\Diagnostics\Severity;
+use Docuccino\Core\Document\Operation;
 use Docuccino\Core\Document\UirDocument;
+use Docuccino\Core\Draft\OperationDraft;
 use Docuccino\Core\Extensions\Context\DocumentConfig;
+use Docuccino\Core\Extensions\Context\RepresentationPolicy;
 use Docuccino\Core\Extensions\Contracts\DocumentTransformer;
 use Docuccino\Core\Extensions\Contracts\RouteNoteCollector;
+use Docuccino\Core\Extensions\Schema\ComponentNames;
 use Docuccino\Core\Extensions\Schema\ComponentRegistry;
+use Docuccino\Core\Facts\Fact;
+use Docuccino\Core\Facts\FactsBundle;
+use Docuccino\Core\Facts\OperationFact;
+use Docuccino\Core\Facts\ResponseFact;
+use Docuccino\Core\Facts\SecurityFact;
+use Docuccino\Core\Facts\TypedFact;
 use Docuccino\Core\Identity\IdentityGenerator;
+use Docuccino\Core\Identity\OperationIdentities;
+use Docuccino\Core\Links\OperationLinks;
 use Docuccino\Core\Overlay\OverlayDocument;
+use Docuccino\Core\Patch\Contribution;
 use Docuccino\Core\SpecValidation\Finding;
 use Docuccino\Core\SpecValidation\Validator;
+use Docuccino\Core\Support\ReasonPhrase;
 
 /**
  * Makes the finished document out of what was found in an application and the document's own settings: assembles
  * it, applies overlays and transformers, and checks it against the bundled UIR schema. It finds nothing itself.
+ * What was found is handed over as fragments, or by an adapter in any language as a facts bundle.
  *
  * @internal
  */
@@ -33,6 +48,7 @@ final readonly class DocumentCompiler
         private string $generatorVersion,
         private ?TaskRunner $workers = null,
         private IdentityGenerator $identity = new IdentityGenerator,
+        private OperationIdentities $identities = new OperationIdentities,
     ) {}
 
     /**
@@ -82,6 +98,98 @@ final readonly class DocumentCompiler
         $bag->addAll($assembly->diagnostics());
 
         return new GenerationResult($published, $bag->sorted(), $assembly->schemaSources);
+    }
+
+    /**
+     * The same for a facts bundle (docs/design/multi-language.md §4), as the JSON an adapter sent.
+     *
+     * @param  list<OverlayDocument>  $overlays  this and the rest as {@see compile()} takes them
+     * @param  list<DocumentTransformer>  $transformers
+     * @param  list<RouteNoteCollector>  $collectors
+     * @param  (Closure(UirDocument): void)|null  $meanwhile
+     */
+    public function compileBundle(
+        string $json,
+        DocumentConfig $document,
+        CompiledContent $content = new CompiledContent,
+        array $overlays = [],
+        array $transformers = [],
+        array $collectors = [],
+        ?Closure $meanwhile = null,
+    ): GenerationResult {
+        $representation = RepresentationPolicy::fromConfig($document->representation);
+        $bundle = FactsBundle::read($json, $document->documentSecurity(), $representation->enumNaming);
+        $components = new ComponentRegistry;
+        $slots = $bundle->fileTypes($components);
+        $documentId = $this->identity->documentId($document->key);
+
+        $fragments = [];
+        foreach ($bundle->operations() as ['method' => $method, 'path' => $path, 'host' => $host, 'facts' => $facts]) {
+            $group = $document->tagDefaultStrategy() === 'controller' ? $bundle->group($method, $path, $host) : null;
+            if ($group !== null) {
+                // Last and lowest, so any tags the adapter stated stand.
+                $facts[] = new OperationFact(Contribution::fallback(), tags: [$document->mapTag($group)]);
+            }
+            $links = $bundle->links($method, $path, $host);
+            $fragments[] = new OperationFragment(
+                $path,
+                strtolower($method),
+                $this->operation($facts, $bundle, $components, $slots, $representation, $this->identity->operationId($documentId, $method, $path, $host)),
+                "{$method} {$host}{$path}",
+                notes: $links === null ? [] : [OperationLinks::CHANNEL => ["{$method} {$path}" => [$links->toJson()]]],
+            );
+        }
+        foreach ($bundle->webhooks() as ['name' => $name, 'method' => $method, 'facts' => $facts]) {
+            $id = $this->identity->webhookId($documentId, $method, $name);
+            $fragments[] = new OperationFragment($name, strtolower($method), $this->operation($facts, $bundle, $components, $slots, $representation, $id), "{$method} webhooks.{$name}", webhook: true);
+        }
+
+        $unread = array_map(static fn (string $problem): Diagnostic => new Diagnostic(
+            severity: Severity::Warning,
+            code: 'facts.unread',
+            message: $problem,
+            help: 'Look there in what the adapter sent. It is misspelt, or this version of Docuccino does not read it.',
+        ), $bundle->problems());
+
+        return $this->compile($document, $fragments, $components, [...$bundle->diagnostics(), ...$unread], $content, $overlays, $transformers, $collectors, $meanwhile);
+    }
+
+    /**
+     * The operation its facts add up to, with every component they name registered.
+     *
+     * @param  list<Fact>  $facts
+     * @param  array<string, string>  $slots  as {@see FactsBundle::fileTypes()} answers
+     */
+    private function operation(array $facts, FactsBundle $bundle, ComponentRegistry $components, array $slots, RepresentationPolicy $representation, string $id): Operation
+    {
+        $draft = new OperationDraft($representation);
+        foreach ($facts as $fact) {
+            if ($fact instanceof SecurityFact) {
+                foreach ($fact->schemes() as $name) {
+                    $scheme = $bundle->securityScheme($name);
+                    if ($scheme !== null) {
+                        $components->registerSecurityScheme($name, $scheme);
+                    }
+                }
+            } elseif ($fact instanceof ResponseFact && $fact->reference !== null) {
+                $key = substr($fact->reference, strlen(ResponseFact::SHARED));
+                $components->registerResponse($key, ComponentNames::rename($bundle->sharedResponse($key) ?? [], $slots));
+            }
+
+            $draft->state($fact instanceof TypedFact
+                ? $fact->withSchemas(array_map(static fn (array $schema): array => ComponentNames::rename($schema, $slots), $fact->schemas()))
+                : $fact);
+        }
+
+        // OpenAPI requires a description, and a fact may leave it out.
+        foreach ($draft->responseStatuses() as $status) {
+            $response = $draft->response($status);
+            if ($response->resolvedField('description') === null && $response->resolvedField('$ref') === null) {
+                $draft->state(new ResponseFact($status, Contribution::fallback(), description: ReasonPhrase::of($status)));
+            }
+        }
+
+        return $this->identities->stamp($draft->freeze(), $id);
     }
 
     /**

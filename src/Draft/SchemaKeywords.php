@@ -367,7 +367,7 @@ final class SchemaKeywords
      * and so what makes anything it leaves out superseded. A description or an example on its own
      * declares no shape and therefore supersedes nothing.
      *
-     * @param  array<string, mixed>  $schema
+     * @param  array<array-key, mixed>  $schema
      */
     public static function statesShape(array $schema): bool
     {
@@ -392,7 +392,8 @@ final class SchemaKeywords
      * beside `enum: ["1", "2"]` is a schema no request satisfies. So an `enum` keeps the values the declared
      * type holds and goes only when none is left; a `const` it cannot hold goes. An `example`, `examples` or
      * `default` is a value too, and one the type cannot hold is no example of it. A declaration naming no
-     * type of its own — a `$ref`, a composition — cannot be read for this, and leaves the list standing.
+     * type its value may be — a `$ref`, or a composition with one in it — cannot be read for this, and leaves the
+     * list standing.
      *
      * @param  array<string, mixed>  $declaration
      * @return array{0: mixed}|null
@@ -403,7 +404,7 @@ final class SchemaKeywords
             return null;
         }
 
-        $types = self::declaredTypes($declaration);
+        $types = self::allowedTypes($declaration);
         $list = in_array($keyword, self::VALUE_LISTS, true);
         if (array_key_exists($keyword, $declaration) || $types === [] || (! $list && ! in_array($keyword, self::VALUES, true))) {
             return [$standing];
@@ -441,6 +442,11 @@ final class SchemaKeywords
         $out = [];
         foreach ($standing as $keyword => $value) {
             $out[(string) $keyword] = self::survivor($declaration, (string) $keyword, $value);
+        }
+
+        // `format` is of whichever type states it, and its name alone does not say which: an `email` is no integer.
+        if (isset($out['format']) && ! isset($declaration['format']) && ! self::admitsFormat($declaration, $standing)) {
+            $out['format'] = null;
         }
 
         $enum = $standing['enum'] ?? null;
@@ -626,11 +632,42 @@ final class SchemaKeywords
     }
 
     /**
+     * Whether the type `$declaration` states can carry the `format` `$standing` states of its own.
+     *
+     * @param  array<array-key, mixed>  $declaration
+     * @param  array<array-key, mixed>  $standing
+     */
+    public static function admitsFormat(array $declaration, array $standing): bool
+    {
+        $types = self::allowedTypes($declaration);
+        $of = self::allowedTypes($standing) ?: self::typesOf('format') ?? [];
+
+        return $types === [] ? ! self::statesShape($standing) : array_diff(array_intersect($of, $types), ['null']) !== [];
+    }
+
+    /**
+     * {@see declaredTypes()}, read off the values or the branches where no `type` says it; none where a branch says none.
+     *
+     * @param  array<array-key, mixed>  $schema
+     * @return list<string>
+     */
+    private static function allowedTypes(array $schema): array
+    {
+        $values = isset($schema['const']) ? [$schema['const']] : $schema['enum'] ?? null;
+        $branches = $schema['anyOf'] ?? $schema['oneOf'] ?? [];
+        $each = is_array($values)
+            ? array_map(self::instanceTypes(...), array_values($values))
+            : array_map(static fn (mixed $branch): array => is_array($branch) ? self::allowedTypes($branch) : [], is_array($branches) ? array_values($branches) : []);
+
+        return self::declaredTypes($schema) ?: (in_array([], $each, true) ? [] : array_values(array_unique(array_merge(...$each))));
+    }
+
+    /**
      * The instance types a declaration says its value may be. A `$ref` names no type of its own here
      * — the component it points at carries the whole shape — so every type-bound refinement beside it
      * is stale, which is the same answer an unreadable `type` gets.
      *
-     * @param  array<string, mixed>  $declaration
+     * @param  array<array-key, mixed>  $declaration
      * @return list<string>
      */
     private static function declaredTypes(array $declaration): array
