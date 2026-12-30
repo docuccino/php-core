@@ -27,10 +27,10 @@ final readonly class JoinedBody
     private function __construct(public array $schema, public bool $isThrown = false, public ?ErrorName $name = null) {}
 
     /**
-     * @param  array<string, mixed>  $returned
+     * @param  array<string, mixed>|null  $returned  null where nothing is
      * @param  non-empty-list<array{schema: array<string, mixed>, by: mixed, name: ?ErrorName}>  $thrown  in any order
      */
-    public static function of(array $returned, array $thrown): self
+    public static function of(?array $returned, array $thrown): self
     {
         $names = $errors = [];
         foreach ($thrown as ['schema' => $schema, 'name' => $name]) {
@@ -38,7 +38,7 @@ final readonly class JoinedBody
             $errors[$key] = $schema;
         }
         ksort($errors, SORT_STRING);
-        $answers = array_keys($returned) === ['anyOf'] && is_array($returned['anyOf']) ? array_values($returned['anyOf']) : [$returned];
+        $answers = $returned === null ? [] : (array_keys($returned) === ['anyOf'] && is_array($returned['anyOf']) ? array_values($returned['anyOf']) : [$returned]);
 
         // An error first, so that it is the one that stands where the two say the same.
         $stands = [];

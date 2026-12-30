@@ -43,7 +43,7 @@ final class StubTypeEngine implements TypeEngine
 
     public function analyzeCallable(CallableRef $callable): ActionAnalysis
     {
-        return $this->callables[$callable->symbol()] ?? new ActionAnalysis(dependencyFiles: [$callable->file]);
+        return $this->callables[$callable->symbol()] ?? $this->callables[$callable->exactly(false)->symbol()] ?? new ActionAnalysis(dependencyFiles: [$callable->file]);
     }
 
     public function classMetadata(ClassRef $class): ClassMetadata

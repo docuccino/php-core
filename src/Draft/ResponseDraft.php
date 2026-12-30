@@ -270,6 +270,34 @@ final class ResponseDraft
         return count($this->content) > 1 ? null : $this->bodyName ?? $this->claim();
     }
 
+    /**
+     * Answer with either body, this one or `$other`'s, where one error may be sent as both.
+     *
+     * @internal
+     */
+    public function orSends(self $other): void
+    {
+        $name = $this->bodyName();
+        foreach ($other->content as $mediaType => $body) {
+            $own = $this->content[$mediaType] ?? null;
+            if ($own === null) {
+                $this->content[$mediaType] = $body;
+
+                continue;
+            }
+
+            $joined = JoinedBody::of(null, array_map(static fn (SchemaDraft $sent, ?ErrorName $called): array => [
+                'schema' => array_diff_key($sent->freeze()->toArray(), ['x-docuccino' => true]),
+                'by' => Contribution::integration(''),
+                'name' => $called,
+            ], [$own, $body], [$name, $other->bodyName()]));
+            $this->content[$mediaType] = new SchemaDraft;
+            $this->content[$mediaType]->declareShape($joined->schema, Contribution::integration(''));
+            $this->bodyName = null;
+            $this->claimComponentName($joined->name?->name, Contribution::config(), $joined->name?->isStatusDefault === true, description: $joined->name?->description);
+        }
+    }
+
     private function claim(): ?ErrorName
     {
         $name = $this->componentClaim();

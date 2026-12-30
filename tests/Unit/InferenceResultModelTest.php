@@ -377,3 +377,32 @@ it('names the subject a callable narrows as source spells it', function (?string
     'a property of $this' => [null, 'resource', '$this->resource'],
     'nothing' => [null, null, null],
 ]);
+
+it('says a class is exact only where it was told so, and writes nothing where it was not', function (): void {
+    $before = ['exceptionFqcn' => 'App\\Gone', 'httpStatusHint' => 410, 'callChain' => [], 'confidence' => 'certain', 'disposition' => 'signal'];
+    $throw = new ThrownException('App\\Gone', 410, [], ThrowConfidence::Certain, ThrowDisposition::Signal);
+
+    // What an extension or a kept analysis wrote before the field reads and writes as it did.
+    expect($throw->toArray())->toBe($before)
+        ->and(ThrownException::fromArray($before)->isExactClass)->toBeFalse()
+        ->and(ThrownException::fromArray([...$before, 'isExactClass' => 1])->isExactClass)->toBeFalse()
+        ->and(ThrownException::fromArray($throw->exactly()->toArray()))->toEqual($throw->exactly())
+        ->and($throw->exactly()->identityKey())->toBe($throw->identityKey());
+});
+
+it('keeps a class exact when only its status is read again', function (): void {
+    $throw = (new ThrownException('App\\Gone', null, [], ThrowConfidence::Certain, ThrowDisposition::Signal))->exactly();
+
+    // What a translation makes is a class this throw says nothing about.
+    expect($throw->as('App\\Gone', 410)->isExactClass)->toBeTrue()
+        ->and($throw->as('App\\Lost', 410)->isExactClass)->toBeFalse();
+});
+
+it('keys a callable read for a class itself apart, and leaves every other key as it was', function (): void {
+    $ref = new CallableRef('/app/Handler.php', 'App\\Handler', 'render', 0, 'e', 'App\\Gone');
+
+    expect($ref->symbol())->toBe('App\\Handler::render#App\\Gone')
+        ->and($ref->exactly()->symbol())->toBe('App\\Handler::render#App\\Gone#exactly')
+        ->and($ref->exactly()->exactly(false))->toEqual($ref)
+        ->and($ref->exactly()->target())->toBe($ref->target());
+});

@@ -19,6 +19,9 @@ use InvalidArgumentException;
  * post-processor is read ({@see ReturnSite}). `$narrowProperty` narrows a property of `$this` in place of
  * a parameter — what a resource collection wraps is `$this->resource`, not an argument — and one ref
  * narrows one subject, never both.
+ *
+ * `$narrowsExactly` says the value is of `$narrowType` itself ({@see ThrownException::$isExactClass}), so an arm
+ * of a `match` on its class that names only subclasses is passed over. Without it such an arm may answer.
  */
 final readonly class CallableRef
 {
@@ -34,6 +37,7 @@ final readonly class CallableRef
         // ActionAnalysis::$throws as a throw of what it builds; a return naming no class comes back UnknownT.
         public bool $returnsExceptions = false,
         public ?string $narrowProperty = null,
+        public bool $narrowsExactly = false,
     ) {
         if ($narrowParameter !== null && $narrowProperty !== null) {
             throw new InvalidArgumentException(sprintf('%s narrows either a parameter or a property of $this, not both.', $this->target()));
@@ -53,12 +57,25 @@ final readonly class CallableRef
         // names it; a property is not fixed by the callable, so its name joins the key.
         $subject = $this->narrowProperty !== null ? $this->narrowedSubject().' ' : '';
         $symbol = $this->narrowType !== null ? $this->target().'#'.$subject.$this->narrowType : $this->target();
+        if ($this->narrowsExactly) {
+            $symbol .= '#exactly';
+        }
 
         if ($this->returnsExceptions) {
             return $symbol.'#exceptions';
         }
 
         return $this->narrowToEvery ? $symbol.'#every' : $symbol;
+    }
+
+    /**
+     * The same request for a value known to be of the class itself, or not known to be.
+     *
+     * @internal
+     */
+    public function exactly(bool $narrowsExactly = true): self
+    {
+        return new self($this->file, $this->class, $this->method, $this->line, $this->narrowParameter, $this->narrowType, $this->narrowToEvery, $this->returnsExceptions, $this->narrowProperty, $narrowsExactly);
     }
 
     /** What is narrowed, as source spells it — `$e` or `$this->resource` — or null where nothing is. */

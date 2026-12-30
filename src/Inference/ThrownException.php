@@ -18,6 +18,8 @@ final readonly class ThrownException
 {
     /**
      * @param  list<Frame>  $callChain
+     * @param  bool  $isExactClass  whether what is thrown is this class itself, as `throw new X` is. Without it
+     *                              a subclass may be thrown, which a renderer can answer in its own way
      */
     public function __construct(
         public string $exceptionFqcn,
@@ -26,6 +28,7 @@ final readonly class ThrownException
         public ThrowConfidence $confidence,
         public ThrowDisposition $disposition,
         public ?ReturnSite $response = null,
+        public bool $isExactClass = false,
     ) {}
 
     /**
@@ -34,7 +37,17 @@ final readonly class ThrownException
      */
     public function as(string $fqcn, ?int $status, ?ReturnSite $response = null): self
     {
-        return new self($fqcn, $status, $this->callChain, $this->confidence, $this->disposition, $response);
+        return new self($fqcn, $status, $this->callChain, $this->confidence, $this->disposition, $response, $this->isExactClass && $fqcn === $this->exceptionFqcn);
+    }
+
+    /**
+     * The same throw, known to be of its class itself or not.
+     *
+     * @internal
+     */
+    public function exactly(bool $isExactClass = true): self
+    {
+        return new self($this->exceptionFqcn, $this->httpStatusHint, $this->callChain, $this->confidence, $this->disposition, $this->response, $isExactClass);
     }
 
     /** Identity key: `(fqcn, status)`, and the response carried where there is one. */
@@ -59,6 +72,9 @@ final readonly class ThrownException
         ];
         if ($this->response !== null) {
             $data['response'] = $this->response->toArray();
+        }
+        if ($this->isExactClass) {
+            $data['isExactClass'] = true;
         }
 
         return $data;
@@ -88,6 +104,7 @@ final readonly class ThrownException
             is_string($confidence) ? (ThrowConfidence::tryFrom($confidence) ?? ThrowConfidence::Likely) : ThrowConfidence::Likely,
             is_string($disposition) ? (ThrowDisposition::tryFrom($disposition) ?? ThrowDisposition::Signal) : ThrowDisposition::Signal,
             is_array($response) ? ReturnSite::fromArray($response) : null,
+            ($data['isExactClass'] ?? null) === true,
         );
     }
 }
