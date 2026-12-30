@@ -13,7 +13,7 @@ use Docuccino\Core\Inference\DType\MapT;
 
 /**
  * A non-constant `list<V>` → array schema; a non-constant `array<K, V>` → object schema with
- * `additionalProperties`.
+ * `additionalProperties`, or either where nothing says its keys ({@see MapT::mayBeList()}).
  */
 final class CollectionTypeToSchema implements TypeToSchema
 {
@@ -32,10 +32,11 @@ final class CollectionTypeToSchema implements TypeToSchema
         }
 
         if ($type instanceof MapT) {
-            return new SchemaResult([
-                'type' => 'object',
-                'additionalProperties' => $context->convert($type->value),
-            ]);
+            $value = $context->convert($type->value);
+
+            return new SchemaResult($type->mayBeList()
+                ? ['type' => ['array', 'object'], 'items' => $value, 'additionalProperties' => $value]
+                : ['type' => 'object', 'additionalProperties' => $value]);
         }
 
         return null;

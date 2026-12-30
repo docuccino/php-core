@@ -13,6 +13,23 @@ final readonly class MapT extends DType
 
     public function __construct(public DType $key, public DType $value) {}
 
+    /** Whether nothing says its keys are strings, so that it may be sent as a list and not an object. */
+    public function mayBeList(): bool
+    {
+        return self::mayBeInt($this->key);
+    }
+
+    /** @internal whether an array key of this type may be an int: a union may where any member may */
+    public static function mayBeInt(DType $key): bool
+    {
+        return match (true) {
+            $key instanceof UnionT => array_filter($key->members, self::mayBeInt(...)) !== [],
+            $key instanceof ScalarT => $key->scalar === ScalarT::INT,
+            $key instanceof LiteralT => $key->base() === ScalarT::INT,
+            default => false,
+        };
+    }
+
     public function kind(): string
     {
         return self::KIND;
