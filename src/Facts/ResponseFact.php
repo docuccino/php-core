@@ -42,6 +42,7 @@ final readonly class ResponseFact implements TypedFact
      * @param  bool  $isWhole  whether that is the whole shape, not something to add to a lower layer's
      * @param  bool  $namesMediaType  whether a lower layer's range, such as `*`+`/*`, only stood in for `$mediaType`
      * @param  string|null  $typeDescription  what the type the body names is, where it is no class that could say
+     * @param  bool  $isThrown  whether an error sends the body, which `$component` is then the name of
      */
     public function __construct(
         public string $status,
@@ -56,6 +57,7 @@ final readonly class ResponseFact implements TypedFact
         public bool $isWhole = false,
         public bool $namesMediaType = false,
         public ?string $typeDescription = null,
+        public bool $isThrown = false,
     ) {}
 
     public function schemas(): array
@@ -81,7 +83,7 @@ final readonly class ResponseFact implements TypedFact
 
         return new self(
             $this->status, $this->by, $this->description, $this->statusRead, $this->component, $this->reference, $headers,
-            $this->mediaType, $schemas[''] ?? $this->schema, $this->isWhole, $this->namesMediaType, $this->typeDescription,
+            $this->mediaType, $schemas[''] ?? $this->schema, $this->isWhole, $this->namesMediaType, $this->typeDescription, $this->isThrown,
         );
     }
 
@@ -101,7 +103,7 @@ final readonly class ResponseFact implements TypedFact
             $response->recordStatusPlacement(! $this->statusRead);
         }
         $response->setRef($this->reference, $this->by);
-        if ($this->component !== null) {
+        if ($this->component !== null && ! $this->isThrown) {
             $response->claimComponentName($this->component->name, $this->by, $this->component->isStatusDefault, $this->component->namesResponse, $this->component->description);
         }
         $response->setDescription($this->description, $this->by);
@@ -124,6 +126,14 @@ final readonly class ResponseFact implements TypedFact
 
         // Asked for even where the schema is empty: a body of any shape is not no body.
         $content = $response->content($mediaType);
+        if ($this->isThrown) {
+            $content->throwing($schema, $this->by, $this->component);
+
+            return;
+        }
+        if ($schema === []) {
+            $content->answered();
+        }
         if ($this->isWhole) {
             $content->declareShape($schema, $this->by);
 
@@ -183,6 +193,7 @@ final readonly class ResponseFact implements TypedFact
             ...($this->headers === null ? [] : ['headers' => self::headersAsData($this->headers)]),
             ...($this->mediaType === null ? [] : ['mediaType' => $this->mediaType, ...FactType::toArray($this->schema ?? [])]),
             ...($this->isWhole ? ['isWhole' => true] : []),
+            ...($this->isThrown ? ['isThrown' => true] : []),
             ...($this->namesMediaType ? ['namesMediaType' => true] : []),
             ...($this->typeDescription === null ? [] : ['typeDescription' => $this->typeDescription]),
         ];

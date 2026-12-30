@@ -69,12 +69,7 @@ final class ResponseDraftApplier
             $content = $response->content((string) $mediaType);
 
             $schema = is_array($media) && is_array($media['schema'] ?? null) ? $media['schema'] : [];
-            foreach ($schema as $keyword => $value) {
-                if ($keyword === 'x-docuccino') {
-                    continue;
-                }
-                $content->set((string) $keyword, $value, $contribution);
-            }
+            $content->throwing($schema, $contribution, $draft->bodyName());
 
             // Carry the media-type example (a sibling of `schema`) across the merge; first writer wins.
             // Which of its members the producer FILLED rather than read travels with it: the frozen body

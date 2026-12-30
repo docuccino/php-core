@@ -17,7 +17,7 @@ use Docuccino\Core\Support\Arr;
  */
 final class ResponseFactReader
 {
-    private const array MEMBERS = ['status', 'statusRead', 'sharedResponse', 'component', 'componentChosen', 'componentCovers', 'componentDescription', 'description', 'headers', 'mediaType', 'type', 'constraints', 'schema', 'isWhole', 'namesMediaType', 'typeDescription'];
+    private const array MEMBERS = ['status', 'statusRead', 'sharedResponse', 'component', 'componentChosen', 'componentCovers', 'componentDescription', 'description', 'headers', 'mediaType', 'type', 'constraints', 'schema', 'isWhole', 'namesMediaType', 'typeDescription', 'isThrown'];
 
     /** @param  array<array-key, mixed>  $fact */
     public static function read(array $fact, string $at, ValueReader $reader): ?ResponseFact
@@ -28,6 +28,7 @@ final class ResponseFactReader
         $status = self::affected($fact, $at, $reader);
         $isWhole = $reader->flag($fact, 'isWhole', $at);
         $namesMediaType = $reader->flag($fact, 'namesMediaType', $at);
+        $isThrown = $reader->flag($fact, 'isThrown', $at);
         $mediaType = $reader->optionalText($fact, 'mediaType', $at);
         $schema = FactType::stated($fact, $at, $reader);
         $shared = $reader->optionalText($fact, 'sharedResponse', $at);
@@ -39,6 +40,7 @@ final class ResponseFactReader
         if ($by === null || $status === null
             || ($isWhole === null && array_key_exists('isWhole', $fact))
             || ($namesMediaType === null && array_key_exists('namesMediaType', $fact))
+            || ($isThrown === null && array_key_exists('isThrown', $fact))
             || ($mediaType === null && array_key_exists('mediaType', $fact))
             || ($schema === null && (array_key_exists('type', $fact) || array_key_exists('schema', $fact)))
             || ($shared === null && array_key_exists('sharedResponse', $fact))) {
@@ -69,6 +71,7 @@ final class ResponseFactReader
             isWhole: $isWhole === true,
             namesMediaType: $namesMediaType === true,
             typeDescription: $reader->optionalProse($fact, 'typeDescription', $at),
+            isThrown: $isThrown === true,
         );
     }
 

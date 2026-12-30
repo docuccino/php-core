@@ -7,10 +7,13 @@ namespace Docuccino\Core\Draft;
 use Docuccino\Core\Document\NodeExtension;
 use Docuccino\Core\Document\SchemaObject;
 use Docuccino\Core\Extensions\Validation\DeepObjectMembers;
+use Docuccino\Core\Facts\ErrorName;
 use Docuccino\Core\Patch\Contribution;
 use Docuccino\Core\Patch\PatchGuard;
 use Docuccino\Core\Patch\PatchResult;
 use Docuccino\Core\Patch\Remove;
+use Docuccino\Core\Support\Arr;
+use Docuccino\Core\Support\JsonValue;
 use LogicException;
 
 /**
@@ -39,6 +42,16 @@ final class SchemaDraft
 
     /** Who last wrote a shape here whole ({@see declareShape()}), and null where nobody did. */
     private ?Contribution $declaredBy = null;
+
+    /**
+     * The bodies errors are sent as, each kept apart as well as patched in ({@see throwing()}).
+     *
+     * @var list<array{schema: array<string, mixed>, by: Contribution, name: ?ErrorName}>
+     */
+    private array $thrown = [];
+
+    /** What is stated here beside those, and null where nothing is ({@see answered()}). */
+    private ?PatchGuard $answered = null;
 
     private ?string $id = null;
 
@@ -76,7 +89,73 @@ final class SchemaDraft
 
     public function set(string $keyword, mixed $value, Contribution $by): PatchResult
     {
+        if ($this->thrown !== [] || $this->answered !== null) {
+            $this->answered()->apply($keyword, $value, $by);
+        }
+
         return $this->guard->apply($keyword, $value, $by);
+    }
+
+    /**
+     * State the body an error is sent as. It is patched in as any other, unless the status also answers with a
+     * body the action returns: then {@see freeze()} publishes the two, whichever was stated first.
+     *
+     * @internal
+     *
+     * @param  array<array-key, mixed>  $schema
+     */
+    public function throwing(array $schema, Contribution $by, ?ErrorName $name = null): void
+    {
+        $schema = Arr::stringKeyed(array_diff_key($schema, ['x-docuccino' => true]));
+        if ($this->thrown === [] && $this->guard->fields() !== []) {
+            $this->answered();
+        }
+        $this->thrown[] = ['schema' => $schema, 'by' => $by, 'name' => $name];
+        foreach ($schema as $keyword => $value) {
+            $this->guard->apply($keyword, $value, $by);
+        }
+    }
+
+    /**
+     * What is stated here beside the bodies thrown. Asking says there is such a body, whatever its shape.
+     *
+     * @internal
+     */
+    public function answered(): PatchGuard
+    {
+        if ($this->answered === null) {
+            $this->answered = new PatchGuard;
+            foreach ($this->thrown === [] ? $this->guard->contributions() : [] as $keyword => ['value' => $value, 'by' => $by]) {
+                $this->answered->apply($keyword, $value, $by);
+            }
+        }
+
+        return $this->answered;
+    }
+
+    /**
+     * @internal
+     *
+     * @return list<array{schema: array<string, mixed>, by: Contribution, name: ?ErrorName}>
+     */
+    public function thrown(): array
+    {
+        return $this->thrown;
+    }
+
+    /**
+     * The bodies returned and thrown here as one, or null where it is not both, or where somebody who outranks
+     * inference has said what is sent.
+     *
+     * @internal
+     */
+    public function joined(): ?JoinedBody
+    {
+        $above = Contribution::integration('');
+
+        return $this->thrown === [] || $this->properties !== [] || $this->answered?->outranksAll($above) !== true || $this->declaredBy?->outranks($above) === true
+            ? null
+            : JoinedBody::of($this->answered->resolved(), $this->thrown);
     }
 
     /**
@@ -131,7 +210,7 @@ final class SchemaDraft
         }
 
         foreach ($schema as $keyword => $value) {
-            $this->guard->apply((string) $keyword, $value, $by);
+            $this->set((string) $keyword, $value, $by);
         }
     }
 
@@ -407,6 +486,13 @@ final class SchemaDraft
                 $properties[$name] = $draft->freeze()->toArray();
             }
             $data['properties'] = $properties;
+        }
+
+        $joined = $this->joined();
+        if ($joined !== null && ! JsonValue::same($joined->schema, $data)) {
+            $data = $joined->schema;
+            // Whoever wrote either body wrote what is published for both.
+            $also = array_fill_keys(array_keys($data), [...array_column($this->answered()->contributions(), 'by'), ...array_column($this->thrown, 'by')]);
         }
 
         if ($this->removed !== []) {

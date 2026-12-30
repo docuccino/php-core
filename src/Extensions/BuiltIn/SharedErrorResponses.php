@@ -391,8 +391,20 @@ final class SharedErrorResponses implements DocumentTransformer
         $out = [];
         foreach ($content as $mediaType => $media) {
             $schema = is_array($media) ? ($media['schema'] ?? null) : null;
-            if (is_array($schema) && self::isHoistable($schema)) {
-                $out[] = [['content', $mediaType, 'schema'], $schema, $claim, $described];
+            if (! is_array($schema)) {
+                continue;
+            }
+
+            // Of several bodies joined at the status, each that an error sends has a name of its own.
+            $named = is_array($schema['anyOf'] ?? null) ? array_filter($schema['anyOf'], static fn (mixed $body): bool => is_array($body) && self::claimed($body) !== null) : [];
+            foreach ($named as $at => $body) {
+                if (self::isHoistable($body)) {
+                    $out[] = [['content', $mediaType, 'schema', 'anyOf', $at], $body, self::claimed($body), self::describes($body)];
+                }
+            }
+
+            if ($named === [] && self::isHoistable($schema)) {
+                $out[] = [['content', $mediaType, 'schema'], $schema, self::claimed($schema) ?? $claim, self::describes($schema) ?? $described];
             }
         }
 

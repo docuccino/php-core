@@ -86,6 +86,7 @@ it('reads back every member of a fact', function (Fact $fact) use ($bundle): voi
     'a status somebody named' => [fn () => new SettledStatusFact('3XX', '302', Contribution::attribute())],
     'one that has gone again' => [fn () => new SettledStatusFact('default', null, Contribution::attribute())],
     'an error with a name' => [fn () => new ResponseFact('404', Contribution::attribute(), component: new ErrorName('NotFound', true, true, 'It is gone.'))],
+    'the body of an error' => [fn () => new ResponseFact('404', Contribution::integration('acme'), component: new ErrorName('Gone'), mediaType: 'application/json', schema: ['type' => 'string'], isThrown: true)],
     'a shared error' => [fn () => new ResponseFact('410', Contribution::integration('acme'), reference: '#/components/responses/Gone')],
     'headers' => [fn () => new ResponseFact('429', Contribution::integration('limits'), headers: [
         'Retry-After' => ['description' => 'Seconds.', 'required' => true, 'schema' => ['type' => 'integer'], 'example' => 30],
@@ -99,7 +100,7 @@ it('reads back every member of a fact', function (Fact $fact) use ($bundle): voi
 
 it('keeps everything it says when it is given other schemas', function (): void {
     $header = ['schema' => ['type' => 'string'], 'required' => true];
-    $fact = new ResponseFact('404', Contribution::integration('links'), 'Gone.', true, new ErrorName('NotFound'), '#/components/responses/Gone', ['X-A' => $header], 'text/csv', ['type' => 'string'], true, true, 'A post.');
+    $fact = new ResponseFact('404', Contribution::integration('links'), 'Gone.', true, new ErrorName('NotFound'), '#/components/responses/Gone', ['X-A' => $header], 'text/csv', ['type' => 'string'], true, true, 'A post.', true);
     foreach ((new ReflectionMethod(ResponseFact::class, '__construct'))->getParameters() as $parameter) {
         // One left at its default here would be lost without this noticing.
         expect($fact->{$parameter->getName()})->not->toBe($parameter->isDefaultValueAvailable() ? $parameter->getDefaultValue() : null, $parameter->getName());

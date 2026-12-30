@@ -12,6 +12,7 @@ use Docuccino\Core\Facts\Fact;
 use Docuccino\Core\Facts\ResponseExamplesFact;
 use Docuccino\Core\Facts\ResponseFact;
 use Docuccino\Core\Patch\Contribution;
+use Docuccino\Core\Patch\Layer;
 use Docuccino\Core\Patch\PatchGuard;
 use Docuccino\Core\Patch\PatchResult;
 use Docuccino\Core\Support\Hydrate;
@@ -168,6 +169,9 @@ final class ResponseDraft
      */
     private array $declaredExample = [];
 
+    /** What the error that sends the body is called, where that is not {@see claimComponentName()}'s to say. */
+    private ?ErrorName $bodyName = null;
+
     /** @var array<string, Contribution> who named each media type ({@see supersedeMediaRange()}) */
     private array $namedMediaTypes = [];
 
@@ -252,6 +256,25 @@ final class ResponseDraft
         }
 
         return $result;
+    }
+
+    /**
+     * What the one body here is called where another shares its status, and so its response takes no name.
+     *
+     * @internal
+     */
+    public function bodyName(?ErrorName $name = null): ?ErrorName
+    {
+        $this->bodyName = $name ?? $this->bodyName;
+
+        return count($this->content) > 1 ? null : $this->bodyName ?? $this->claim();
+    }
+
+    private function claim(): ?ErrorName
+    {
+        $name = $this->componentClaim();
+
+        return $name === null ? null : new ErrorName($name, $this->componentIsStatusDefault, $this->componentNamesResponse, $this->componentDescription);
     }
 
     /** The component name a producer declared for this response, or null when none did. */
@@ -406,7 +429,6 @@ final class ResponseDraft
             $said = [['by' => Contribution::fallback(), 'fields' => []]];
         }
         foreach ($said as ['by' => $by, 'fields' => $fields]) {
-            $name = Hydrate::stringOrNull($fields[self::COMPONENT] ?? null);
             /** @var array<string, mixed>|null $headers */
             $headers = $fields['headers'] ?? null;
             $facts[] = new ResponseFact(
@@ -414,13 +436,20 @@ final class ResponseDraft
                 $by,
                 description: Hydrate::stringOrNull($fields['description'] ?? null),
                 statusRead: $facts === [] ? $statusRead : null,
-                component: $name === null ? null : new ErrorName($name, $this->componentIsStatusDefault, $this->componentNamesResponse, $this->componentDescription),
+                component: isset($fields[self::COMPONENT]) ? $this->claim() : null,
                 reference: Hydrate::stringOrNull($fields['$ref'] ?? null),
                 headers: $headers,
             );
         }
 
         foreach ($this->content as $mediaType => $body) {
+            foreach ($body->thrown() as ['schema' => $schema, 'by' => $by, 'name' => $name]) {
+                $facts[] = new ResponseFact($status, $by, component: $name, mediaType: (string) $mediaType, schema: $schema, isThrown: true);
+            }
+            if ($body->thrown() !== []) {
+                continue;
+            }
+
             // One nothing constrains is stated all the same: it is a body of any shape, which is not no body.
             $unsaid = ['by' => $this->namedMediaTypes[$mediaType] ?? Contribution::fallback(), 'schema' => [], 'isWhole' => false];
             $sentences = array_keys($this->schemaDescriptions[$mediaType] ?? []);
@@ -782,6 +811,28 @@ final class ResponseDraft
     }
 
     /**
+     * Whether the response still has the name of an error, and its headers, where the action also returns a response
+     * at the status. The name is of one body, and only the error is sent with headers such as `Retry-After`.
+     *
+     * @param  array<string, mixed>|null  $headers
+     * @return array{bool, array<string, mixed>|null}
+     */
+    private function besideAnswers(?string $component, ?array $headers): array
+    {
+        $joined = array_filter(array_map(static fn (SchemaDraft $body): ?JoinedBody => $body->joined(), $this->content));
+        $thrown = array_filter($this->content, static fn (SchemaDraft $body): bool => $body->thrown() !== []);
+        $by = $this->guard->contributions()['headers']['by'] ?? null;
+
+        $sent = $headers;
+        if ($thrown !== [] && ($joined !== [] || count($thrown) < count($this->content)) && $by?->outranks(Contribution::integration('')) === false) {
+            $sent = array_map(static fn (mixed $header): mixed => is_array($header) ? array_diff_key($header, ['required' => true]) : $header, $headers ?? []);
+        }
+        $renamed = array_filter($joined, static fn (JoinedBody $body): bool => ! $body->isThrown || ($body->name !== null && $body->name->name !== $component));
+
+        return [$renamed === [] && $sent === $headers, $sent];
+    }
+
+    /**
      * @internal Not part of the frozen extension-author surface — it hands back the (also
      * `@internal`) {@see ResponseObject} document model. Extensions hand drafts back to the pipeline,
      * which freezes them.
@@ -800,6 +851,7 @@ final class ResponseDraft
         }
 
         $component = Hydrate::stringOrNull($resolved[self::COMPONENT] ?? null);
+        [$isNamed, $headers] = $this->besideAnswers($component, $headers);
 
         unset($resolved['$ref'], $resolved['description'], $resolved['headers'], $resolved[self::COMPONENT]);
 
@@ -811,7 +863,8 @@ final class ResponseDraft
                 [$illustration, $generated] = $this->illustration((string) $mediaType);
                 // Every writer has had its turn, so the notes a schema carries go beneath whatever
                 // description won ({@see SchemaNotes}), as a request body's do when its operation freezes.
-                $content[$mediaType] = ['schema' => SchemaNotes::rendered($schema->freeze()->toArray())] + $illustration;
+                $body = JoinedBody::named($schema->freeze()->toArray(), $isNamed ? null : $schema->joined()?->name);
+                $content[$mediaType] = ['schema' => SchemaNotes::rendered($body)] + $illustration;
 
                 $filled = $this->filled((string) $mediaType, $generated);
                 if ($filled !== []) {
@@ -822,7 +875,7 @@ final class ResponseDraft
 
         ksort($placeholders);
 
-        $facts = $component === null ? [] : [self::COMPONENT => $component]
+        $facts = $component === null || (! $isNamed && ! $this->componentNamesResponse) ? [] : [self::COMPONENT => $component]
             + ($this->componentNamesResponse ? [self::COMPONENT_NAMES_RESPONSE => true] : [])
             + ($this->componentDescription === null ? [] : [self::COMPONENT_DESCRIPTION => $this->componentDescription]);
 
