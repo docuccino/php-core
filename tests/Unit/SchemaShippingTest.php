@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Docuccino\Core\Packs\PackSchema;
 use Docuccino\Core\SpecValidation\OpenApiMetaSchema;
 use Docuccino\Core\SpecValidation\Validator;
 
@@ -96,6 +97,25 @@ it('holds each copy root to exactly the set of files spec/ publishes, and nothin
     expect(array_keys(schemaFilesUnder($root)))->toBe(array_keys(publishedSchemaFiles()), $label.' — run composer sync-schema')
         ->and(everyFileUnder($root))->toBe(array_keys(publishedSchemaFiles()), $label.' carries a file that is not a published schema');
 })->with(schemaCopyRootRows());
+
+it('ships the pack schema where it is read and where it is served, under the address it declares', function (): void {
+    $repository = dirname(__DIR__, 4);
+    $published = schemaFilesUnder($repository.'/spec/pack');
+
+    expect(array_keys($published))->toContain('1/schema.json');
+
+    foreach (['/php/core/resources/spec/pack', '/website/public/pack'] as $copy) {
+        expect(everyFileUnder($repository.$copy))->toBe(array_keys($published), $copy.' — run composer sync-schema and npm run sync-schema');
+        foreach (array_keys($published) as $name) {
+            expect(hash_file('sha256', $repository.$copy.'/'.$name))->toBe(hash_file('sha256', $repository.'/spec/pack/'.$name), $copy.'/'.$name.' has drifted');
+        }
+    }
+
+    foreach (array_keys($published) as $name) {
+        expect(json_decode((string) file_get_contents($repository.'/spec/pack/'.$name), true)['$id'])->toBe('https://spec.docuccino.app/pack/'.$name);
+    }
+    expect(PackSchema::path())->toBe($repository.'/php/core/resources/spec/pack/1/schema.json');
+});
 
 it('calls a copy root short, and calls a stray in one a stray', function (): void {
     // Both halves of the equality executed against directories written to fail them, because "every

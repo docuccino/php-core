@@ -11,6 +11,7 @@ use Docuccino\Core\Extensions\Contracts\Finalization;
 use Docuccino\Core\Extensions\Contracts\OperationExtension;
 use Docuccino\Core\Extensions\Contracts\RouteBindingFieldSchemaResolver;
 use Docuccino\Core\Extensions\Contracts\RouteBindingKeyResolver;
+use Docuccino\Core\Extensions\Contracts\RuleTransformer;
 use Docuccino\Core\Extensions\Contracts\SchemaContext;
 use Docuccino\Core\Extensions\Contracts\TypeSchemaConverter;
 use Docuccino\Core\Extensions\Contracts\ValidationRulesToSchema;
@@ -462,6 +463,22 @@ final class RouteContext implements OperationContext
         sort($files);
 
         return $files;
+    }
+
+    /**
+     * Whether a transformer handles rule objects of this class, by naming the class itself in
+     * {@see RuleTransformer::handledRuleNames()}. Recovery keeps such an object as a rule named by its
+     * class rather than reporting it unread.
+     */
+    public function explainsRule(string $class): bool
+    {
+        foreach ($this->extensions->ruleTransformers as $transformer) {
+            if (in_array(ltrim($class, '\\'), $transformer->handledRuleNames(), true)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /** The rule→schema chain driver over the resolved transformers; feed it a {@see RuleSet}. */

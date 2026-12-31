@@ -1,0 +1,168 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://spec.docuccino.app/pack/1/schema.json",
+  "title": "Docuccino pack",
+  "description": "What the validation rules and errors of a package mean, as data. A file with a part this version does not know is refused rather than half read.",
+  "type": "object",
+  "required": ["pack", "name"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "description": "For editors, which complete and check a JSON pack by it. A YAML pack names the schema in a comment instead.", "type": "string" },
+    "pack": { "description": "The format version.", "const": 1 },
+    "name": {
+      "description": "Names the pack in provenance, as integration:<name>, and in messages.",
+      "type": "string",
+      "maxLength": 100,
+      "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"
+    },
+    "when": {
+      "description": "The installed package, and the range of its versions, the pack is true for. Left out, the pack always applies.",
+      "type": "object",
+      "required": ["package"],
+      "additionalProperties": false,
+      "properties": {
+        "package": { "type": "string", "pattern": "^[a-z0-9]([_.-]?[a-z0-9]+)*/[a-z0-9](([_.]|-{1,2})?[a-z0-9]+)*$" },
+        "from": { "description": "The first version it is true for.", "$ref": "#/$defs/version" },
+        "below": { "description": "The first version it is no longer true for.", "$ref": "#/$defs/version" }
+      }
+    },
+    "constraints": {
+      "description": "Validation rules, by class name with its namespace or by the name a rule string starts with.",
+      "type": "object",
+      "minProperties": 1,
+      "patternProperties": {
+        "^(\\\\?([A-Za-z_]|[^\\x00-\\x7F])([0-9A-Za-z_]|[^\\x00-\\x7F])*(\\\\([A-Za-z_]|[^\\x00-\\x7F])([0-9A-Za-z_]|[^\\x00-\\x7F])*)+|\\\\([A-Za-z_]|[^\\x00-\\x7F])([0-9A-Za-z_]|[^\\x00-\\x7F])*)$": { "$ref": "#/$defs/classRule" },
+        "^[a-z0-9][a-z0-9_.-]*$": { "$ref": "#/$defs/stringRule" }
+      },
+      "additionalProperties": false
+    },
+    "errors": {
+      "description": "Exceptions, by class name. A subclass is answered by its nearest parent here. Only the application's own pack can describe an exception that the framework or PHP defines; in a package's pack that entry is not used.",
+      "type": "object",
+      "minProperties": 1,
+      "patternProperties": {
+        "^\\\\?([A-Za-z_]|[^\\x00-\\x7F])([0-9A-Za-z_]|[^\\x00-\\x7F])*(\\\\([A-Za-z_]|[^\\x00-\\x7F])([0-9A-Za-z_]|[^\\x00-\\x7F])*)*$": { "$ref": "#/$defs/error" }
+      },
+      "additionalProperties": false
+    }
+  },
+  "$defs": {
+    "rule": {
+      "type": "object",
+      "required": ["schema"],
+      "additionalProperties": false,
+      "properties": {
+        "schema": { "$ref": "#/$defs/constraint" },
+        "description": { "$ref": "#/$defs/prose" }
+      }
+    },
+    "classRule": {
+      "description": "A rule class. A limit may come from a constructor parameter, by its name.",
+      "$ref": "#/$defs/rule",
+      "properties": {
+        "schema": {
+          "additionalProperties": {
+            "if": { "type": "object" },
+            "then": { "properties": { "$arg": { "type": "string", "pattern": "^([A-Za-z_]|[^\\x00-\\x7F])([0-9A-Za-z_]|[^\\x00-\\x7F])*$" } } }
+          }
+        }
+      }
+    },
+    "stringRule": {
+      "description": "A rule a string names, such as words:40. A limit may come from its parameter, by position from 0; a list of values may not.",
+      "$ref": "#/$defs/rule",
+      "properties": {
+        "schema": {
+          "properties": { "enum": { "type": "array" } },
+          "additionalProperties": {
+            "if": { "type": "object" },
+            "then": { "properties": { "$arg": { "type": "integer", "minimum": 0 } } }
+          }
+        }
+      }
+    },
+    "error": {
+      "type": "object",
+      "required": ["status"],
+      "additionalProperties": false,
+      "dependentRequired": { "component": ["schema"], "mediaType": ["schema"] },
+      "properties": {
+        "status": { "type": "integer", "minimum": 100, "maximum": 599 },
+        "component": { "type": "string", "maxLength": 100, "pattern": "^[A-Za-z][A-Za-z0-9._-]*$" },
+        "description": { "$ref": "#/$defs/prose" },
+        "mediaType": { "type": "string", "maxLength": 100, "pattern": "^[a-z]+/[a-z0-9][a-z0-9.+-]*$" },
+        "schema": { "$ref": "#/$defs/body" }
+      }
+    },
+    "version": { "type": "string", "pattern": "^[0-9]{1,9}(\\.[0-9]{1,9}){0,3}$" },
+    "prose": { "type": "string", "minLength": 1, "maxLength": 2000 },
+    "pattern": {
+      "description": "A regular expression, published as written. It has to be valid ECMA-262 with the u flag, without back references, look-behinds, \\u escapes or properties other than the short general categories, such as \\p{L}, which validators read apart.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1000
+    },
+    "scalar": { "type": ["string", "number", "boolean"] },
+    "typeWord": { "enum": ["string", "integer", "number", "boolean", "array", "object"] },
+    "values": { "type": "array", "minItems": 1, "maxItems": 1000, "items": { "$ref": "#/$defs/scalar" } },
+    "size": { "type": "integer", "minimum": 0 },
+    "arg": {
+      "type": "object",
+      "required": ["$arg"],
+      "additionalProperties": false,
+      "properties": { "$arg": true }
+    },
+    "sizeOrArg": { "if": { "type": "object" }, "then": { "$ref": "#/$defs/arg" }, "else": { "$ref": "#/$defs/size" } },
+    "numberOrArg": { "if": { "type": "object" }, "then": { "$ref": "#/$defs/arg" }, "else": { "type": "number" } },
+    "constraint": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "if": { "type": "array" },
+          "then": { "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/typeWord" } },
+          "else": { "$ref": "#/$defs/typeWord" }
+        },
+        "format": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "pattern": { "$ref": "#/$defs/pattern" },
+        "enum": { "if": { "type": "object" }, "then": { "$ref": "#/$defs/arg" }, "else": { "$ref": "#/$defs/values" } },
+        "minLength": { "$ref": "#/$defs/sizeOrArg" },
+        "maxLength": { "$ref": "#/$defs/sizeOrArg" },
+        "minItems": { "$ref": "#/$defs/sizeOrArg" },
+        "maxItems": { "$ref": "#/$defs/sizeOrArg" },
+        "minimum": { "$ref": "#/$defs/numberOrArg" },
+        "maximum": { "$ref": "#/$defs/numberOrArg" },
+        "exclusiveMinimum": { "$ref": "#/$defs/numberOrArg" },
+        "exclusiveMaximum": { "$ref": "#/$defs/numberOrArg" }
+      }
+    },
+    "body": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "if": { "type": "array" },
+          "then": { "minItems": 1, "uniqueItems": true, "items": { "enum": ["string", "integer", "number", "boolean", "array", "object", "null"] } },
+          "else": { "enum": ["string", "integer", "number", "boolean", "array", "object", "null"] }
+        },
+        "title": { "$ref": "#/$defs/prose" },
+        "description": { "$ref": "#/$defs/prose" },
+        "properties": { "type": "object", "minProperties": 1, "additionalProperties": { "$ref": "#/$defs/body" } },
+        "required": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string" } },
+        "additionalProperties": { "if": { "type": "boolean" }, "else": { "$ref": "#/$defs/body" } },
+        "items": { "$ref": "#/$defs/body" },
+        "enum": { "$ref": "#/$defs/values" },
+        "const": { "$ref": "#/$defs/scalar" },
+        "format": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "pattern": { "$ref": "#/$defs/pattern" },
+        "minLength": { "$ref": "#/$defs/size" },
+        "maxLength": { "$ref": "#/$defs/size" },
+        "minItems": { "$ref": "#/$defs/size" },
+        "maxItems": { "$ref": "#/$defs/size" },
+        "minimum": { "type": "number" },
+        "maximum": { "type": "number" }
+      }
+    }
+  }
+}

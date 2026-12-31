@@ -7,6 +7,7 @@ namespace Docuccino\Core\Pipeline;
 use Docuccino\Core\Diagnostics\Diagnostic;
 use Docuccino\Core\Diagnostics\Severity;
 use Docuccino\Core\Document\UirDocument;
+use Docuccino\Core\Packs\PackStatus;
 
 /**
  * A generated document plus its deterministically-ordered diagnostics.
@@ -21,11 +22,14 @@ final readonly class GenerationResult
      *                                                through because the emitted document keeps node
      *                                                ids and nothing else, so a reader that has to name
      *                                                the class behind a schema has no other way back
+     * @param  list<PackStatus>  $packs  the packs this build read, and which of them applied. Reported
+     *                                   beside the document and never in it
      */
     public function __construct(
         public UirDocument $document,
         public array $diagnostics = [],
         public array $schemaSources = [],
+        public array $packs = [],
     ) {}
 
     public function has(Severity $severity): bool
