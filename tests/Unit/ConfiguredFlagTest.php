@@ -51,6 +51,27 @@ it('reads only true and false as switches, and refuses everything else', functio
     '[]' => [[], null],
 ]);
 
+it('reads the words an environment has for a switch, and hands back everything else', function (mixed $value, mixed $read): void {
+    expect(ConfiguredFlag::fromEnvironment($value))->toBe($read);
+})->with([
+    '1' => ['1', true],
+    'on' => ['on', true],
+    'yes' => ['yes', true],
+    'TRUE' => ['TRUE', true],
+    '0' => ['0', false],
+    'off' => ['off', false],
+    'No' => ['No', false],
+    'false' => ['false', false],
+    'already read' => [true, true],
+    // An empty variable spells nothing, where PHP's own filter reads it as off.
+    'empty' => ['', ''],
+    'blank' => [' ', ' '],
+    'a number' => ['2', '2'],
+    'a word' => ['enabled', 'enabled'],
+    'no value' => [null, null],
+    'a list' => [[], []],
+]);
+
 it('reads an absent key as the default, silently', function (): void {
     expect(ConfiguredFlag::read([], 's', true)->on)->toBeTrue()
         ->and(ConfiguredFlag::read([], 's', false)->on)->toBeFalse()

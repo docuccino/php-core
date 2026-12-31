@@ -56,6 +56,20 @@ final readonly class ConfiguredFlag
         return is_bool($value) ? new self($value, null) : new self($default, get_debug_type($value));
     }
 
+    /**
+     * A value an environment variable supplied, as the switch it spells: `1`, `on` and `yes` with their
+     * opposites, since an environment holds only text and has no `true` of its own to write. Anything else
+     * comes back as it was, for {@see read()} to refuse. Never for a value out of a file.
+     */
+    public static function fromEnvironment(mixed $value): mixed
+    {
+        if (! is_string($value) || trim($value) === '') {
+            return $value;
+        }
+
+        return filter_var($value, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) ?? $value;
+    }
+
     /** Whether the key held something that is no switch, so {@see $on} is the caller's default. */
     public function refused(): bool
     {
