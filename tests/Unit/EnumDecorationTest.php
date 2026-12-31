@@ -3,7 +3,10 @@
 declare(strict_types=1);
 
 use Docuccino\Core\Canonical\Canonicalizer;
+use Docuccino\Core\Draft\SchemaDraft;
+use Docuccino\Core\Draft\SchemaKeywords;
 use Docuccino\Core\Extensions\Schema\EnumDecoration;
+use Docuccino\Core\Patch\Contribution;
 
 /**
  * The one enum-decoration rulebook, exercised directly: every `enums.naming` keyword the table knows
@@ -178,4 +181,19 @@ it('reads no naming off a set whose names were dropped for not lining up', funct
     // The one way a schema decorated WITH a keyword still carries no key: the names were short, so the
     // honest answer is what the document says rather than what the producer asked for.
     expect(EnumDecoration::namingOf(decorateEnum(['draft', 'live'], 'names', ['Draft'])))->toBe('none');
+});
+
+it('takes the names of a list with it when a declaration states another', function (): void {
+    $standing = ['type' => 'integer', 'enum' => [1, 2, 3], 'x-enum-varnames' => ['A', 'B', 'C'], 'x-enum-descriptions' => ['a', 'b', 'c']];
+
+    expect(SchemaKeywords::declaredOver(['type' => 'integer', 'enum' => [3, 1]], $standing))->toBe(['type' => 'integer', 'enum' => [3, 1]])
+        ->and(SchemaKeywords::declaredOver(['type' => 'integer', 'enum' => [1, 2, 3]], $standing))->toBe($standing);
+});
+
+it('keeps the names a stated list came with', function (): void {
+    $draft = new SchemaDraft;
+    $draft->declareShape(['type' => 'string', 'enum' => ['a', 'b'], 'x-enumNames' => ['A', 'B'], 'x-enum-descriptions' => ['x', 'y']], Contribution::inference());
+    $draft->declareShape(['type' => 'string', 'enum' => ['-c'], 'x-enumNames' => ['CDesc']], Contribution::attribute());
+
+    expect(array_diff_key($draft->freeze()->toArray(), ['x-docuccino' => true]))->toBe(['type' => 'string', 'enum' => ['-c'], 'x-enumNames' => ['CDesc']]);
 });

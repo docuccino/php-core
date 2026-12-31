@@ -275,7 +275,7 @@ final class RecoveredRequest
         $schema = DocumentedDescriptions::applyTo($schema, $metadata->properties, $keys);
         $schema = DocumentedExamples::applyTo($context->converter(), $schema, $sourceClass, $metadata->properties, $keys);
 
-        [$schema, $diagnostics] = PropertyAnnotations::apply($schema, $sourceClass, $keys);
+        [$schema, $diagnostics] = PropertyAnnotations::apply($schema, $sourceClass, $keys, $context->converter()->representation()->enumNaming);
         [$schema, $hintDiagnostics] = MockHints::apply($schema, $sourceClass, $keys);
 
         [$declarations, $unreadable] = self::declaredOn($sourceClass, $context);
@@ -286,6 +286,7 @@ final class RecoveredRequest
             ClassNames::publishable($sourceClass),
             components: $context->components,
             written: self::writtenOn($sourceClass, $declarations),
+            enumNaming: $context->converter()->representation()->enumNaming,
         );
 
         return [$schema, $declaredRequired, [...$diagnostics, ...$hintDiagnostics, ...$unreadable, ...$fieldDiagnostics]];
@@ -422,6 +423,7 @@ final class RecoveredRequest
                 ClassNames::publishable($sourceClass),
                 components: $context->components,
                 written: self::writtenOn($sourceClass, $held),
+                enumNaming: $context->converter()->representation()->enumNaming,
             );
             $declaredRequired = $declaredRequired || $heldRequired;
             foreach ($diagnostics as $diagnostic) {

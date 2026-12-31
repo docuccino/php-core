@@ -6,6 +6,7 @@ namespace Docuccino\Core\Overlay;
 
 use Docuccino\Core\Diagnostics\Diagnostic;
 use Docuccino\Core\Diagnostics\Severity;
+use Docuccino\Core\Extensions\Schema\EnumDecoration;
 use Docuccino\Core\Support\Arr;
 
 /**
@@ -144,6 +145,11 @@ final class OverlayApplier
             }
 
             $document = Arr::stringKeyed($this->setAt($document, $path, $update));
+            $parent = array_slice($path, 0, -1);
+            $node = Arr::valueAt($document, $parent);
+            if (end($path) === 'enum' && is_array($node) && $old !== $update) {
+                $document = Arr::stringKeyed($this->setAt($document, $parent, self::withoutNames($node)));
+            }
             $document = $this->recordScalarProvenance($document, $path, $old);
         }
 
@@ -284,6 +290,10 @@ final class OverlayApplier
      */
     private static function deepMerge(array $a, array $b): array
     {
+        if (is_array($b['enum'] ?? null) && $b['enum'] !== ($a['enum'] ?? null)) {
+            $a = self::withoutNames($a);
+        }
+
         foreach ($b as $key => $value) {
             if (array_key_exists($key, $a) && self::isMap($a[$key]) && self::isMap($value)) {
                 /** @var array<string, mixed> $existing */
@@ -299,6 +309,17 @@ final class OverlayApplier
         }
 
         return $a;
+    }
+
+    /**
+     * An enum is named by position, so what named the old list says nothing true of another.
+     *
+     * @param  array<array-key, mixed>  $node
+     * @return ($node is array<string, mixed> ? array<string, mixed> : array<array-key, mixed>)
+     */
+    private static function withoutNames(array $node): array
+    {
+        return array_diff_key($node, array_flip(EnumDecoration::KEYS));
     }
 
     private static function isMap(mixed $value): bool

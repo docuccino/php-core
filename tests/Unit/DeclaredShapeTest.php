@@ -402,6 +402,9 @@ it('keeps the subschema keyword set in one place, so no reader can carry a stale
         // `definitions` is present. It is what tells a walk over a schema that `properties.$ref` is a
         // property; the OpenAPI half of the same fact composes onto it rather than restating it.
         'core/src/SpecValidation/OpenApiMetaSchema.php::SCHEMA_NAME_MAPS',
+        // Which keyword holds what a list and what a map holds, and which say a container has members of its
+        // own. That is four keywords by name and not the set of any position.
+        'core/src/Extensions/Schema/ClosedList.php::closed',
     ];
 
     $positioned = [

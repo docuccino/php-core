@@ -269,6 +269,17 @@ final class SchemaKeywords
             || in_array($keyword, self::ANNOTATIONS, true);
     }
 
+    /**
+     * What of a schema says what kind of value it is, and what is inside it.
+     *
+     * @param  array<string, mixed>  $schema
+     * @return array<string, mixed>
+     */
+    public static function shapeOf(array $schema): array
+    {
+        return array_intersect_key($schema, array_flip(self::SHAPE));
+    }
+
     /** Whether `$keyword` constrains values of a given instance type rather than shaping or describing them. */
     public static function isRefinement(string $keyword): bool
     {
@@ -450,6 +461,12 @@ final class SchemaKeywords
         }
 
         $enum = $standing['enum'] ?? null;
+        if (isset($declaration['enum']) && $declaration['enum'] !== $enum) {
+            // Its own names came with it.
+            $stale = array_diff_key(array_intersect_key($out, array_flip(EnumDecoration::KEYS)), $declaration);
+
+            return [...$out, ...array_fill_keys(array_keys($stale), null)];
+        }
         if (! is_array($enum) || ! array_key_exists('enum', $out) || $out['enum'] === [$enum]) {
             return $out;
         }

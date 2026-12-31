@@ -5,17 +5,19 @@ declare(strict_types=1);
 namespace Docuccino\Core\Extensions\Schema;
 
 use Docuccino\Attributes\Description;
+use Docuccino\Attributes\Enum;
 use Docuccino\Attributes\Example;
 use Docuccino\Core\Diagnostics\Diagnostic;
 use Docuccino\Core\Diagnostics\Severity;
 use Docuccino\Core\Diagnostics\UnreadableAttribute;
+use Docuccino\Core\Extensions\Context\RepresentationPolicy;
 use Docuccino\Core\Extensions\Contracts\SchemaContext;
 use Docuccino\Core\Provenance\ClassNames;
 use ReflectionClass;
 use ReflectionProperty;
 
 /**
- * Reads the property-target prose attributes — `#[Description]` and `#[Example]` — off a class and
+ * Reads the attributes a property states about itself — `#[Description]`, `#[Example]` and `#[Enum]` — off a class and
  * writes them to the schema each named member publishes. Every class-hoisting schema mapper goes
  * through here, so a plain DTO carries them exactly as a Data class or a model does.
  *
@@ -40,7 +42,7 @@ final class PropertyAnnotations
      */
     public static function applyTo(SchemaContext $context, array $object, string $fqcn, array $keys = []): array
     {
-        [$object, $diagnostics] = self::apply($object, $fqcn, $keys);
+        [$object, $diagnostics] = self::apply($object, $fqcn, $keys, $context->representation()->enumNaming);
 
         foreach ($diagnostics as $diagnostic) {
             $context->diagnostic($diagnostic);
@@ -61,12 +63,14 @@ final class PropertyAnnotations
      * @param  array<string, string>  $keys
      * @return array{0: array<string, mixed>, 1: list<Diagnostic>}
      */
-    public static function apply(array $object, string $fqcn, array $keys = []): array
+    public static function apply(array $object, string $fqcn, array $keys = [], string $enumNaming = RepresentationPolicy::DEFAULT_ENUM_NAMING): array
     {
         $published = is_array($object['properties'] ?? null) ? $object['properties'] : [];
         [$stated, $diagnostics] = self::read($fqcn, array_keys(array_filter($published, is_array(...))), $keys);
 
-        return [PropertyMembers::state($object, $stated), $diagnostics];
+        $object = PropertyMembers::state($object, $stated, $enumNaming, $diagnostics);
+
+        return [$object, $diagnostics];
     }
 
     /**
@@ -77,7 +81,7 @@ final class PropertyAnnotations
      *
      * @param  list<string>  $published
      * @param  array<string, string>  $keys
-     * @return array{0: array<string, array{description?: string, example?: mixed}>, 1: list<Diagnostic>}
+     * @return array{0: array<string, array{description?: string, example?: mixed, enum?: array{array<array-key, mixed>, string, string}}>, 1: list<Diagnostic>}
      */
     public static function read(string $fqcn, array $published, array $keys = []): array
     {
@@ -112,7 +116,7 @@ final class PropertyAnnotations
      * the site is composed around it rather than around a raw `class-string`.
      *
      * @param  list<Diagnostic>  $diagnostics
-     * @return array{description?: string, example?: mixed}
+     * @return array{description?: string, example?: mixed, enum?: array{array<array-key, mixed>, string, string}}
      */
     private static function said(ReflectionProperty $property, string $declaring, array &$diagnostics): array
     {
@@ -127,6 +131,11 @@ final class PropertyAnnotations
         $example = self::exampleValue($property, $site, $diagnostics);
         if ($example !== null) {
             $said['example'] = $example[0];
+        }
+
+        $enum = self::all($property, Enum::class, $site, $diagnostics)[0] ?? null;
+        if ($enum !== null) {
+            $said['enum'] = [$enum->values, (string) $property->getType(), $site];
         }
 
         return $said;

@@ -136,7 +136,7 @@ interface NamedTypes
      * cannot be read or that a property schema cannot hold. No property but `$published` is read.
      *
      * @param  list<string>  $published
-     * @return array{0: array<string, array{description?: string, example?: mixed}>, 1: list<Diagnostic>}
+     * @return array{0: array<string, array{description?: string, example?: mixed, enum?: array{array<array-key, mixed>, string, string}}>, 1: list<Diagnostic>}
      */
     public function propertyProse(string $name, array $published): array;
 

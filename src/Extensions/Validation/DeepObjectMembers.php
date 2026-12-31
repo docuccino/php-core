@@ -84,6 +84,18 @@ final class DeepObjectMembers
     }
 
     /**
+     * The draft of a member some container publishes, or null: {@see schemaFor()} for who only reads.
+     *
+     * @internal Core-only: a producer is answered by {@see OperationDraft::shapeFound()}.
+     */
+    public function found(string $name): ?SchemaDraft
+    {
+        $located = $this->locate($name);
+
+        return $located !== null && $located[0]->hasProperty($located[1]) ? $located[0]->property($located[1]) : null;
+    }
+
+    /**
      * Take one bracketed member off the container that publishes it, answering whether it published the
      * name — the caller's only evidence that the declaration reached anything. Mints nothing on the way,
      * which is where it parts from {@see schemaFor()}.

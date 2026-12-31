@@ -201,6 +201,24 @@ final class OperationDraft
     }
 
     /**
+     * What kind of value a parameter, or one key of an object, is found to be so far. Empty where nothing says.
+     *
+     * @internal Asked by whoever states facts, which are still a draft.
+     *
+     * @return array<string, mixed>
+     */
+    public function shapeFound(string $in, string $name): array
+    {
+        $schema = match (true) {
+            $in === 'query' && $this->hasMember($name) => (new DeepObjectMembers($this))->found($name),
+            $this->hasParameter($in, $name) => $this->parameter($in, $name)->schema(),
+            default => null,
+        };
+
+        return $schema === null ? [] : SchemaKeywords::shapeOf($schema->guard()->resolved());
+    }
+
+    /**
      * The schema one key of a query parameter is published with, wherever the document puts it: in one object, or on a
      * parameter of its own. Null where it publishes none.
      *

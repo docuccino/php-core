@@ -9,8 +9,11 @@ use Docuccino\Core\Diagnostics\Diagnostic;
 use Docuccino\Core\Diagnostics\Severity;
 use Docuccino\Core\Draft\SchemaKeywords;
 use Docuccino\Core\Extensions\Context\AttributeSet;
+use Docuccino\Core\Extensions\Context\RepresentationPolicy;
 use Docuccino\Core\Extensions\Contracts\TypeSchemaConverter;
+use Docuccino\Core\Extensions\Schema\ClosedList;
 use Docuccino\Core\Extensions\Schema\ComponentRegistry;
+use Docuccino\Core\Extensions\Schema\EnumDecoration;
 use Docuccino\Core\Provenance\Source;
 use Docuccino\Core\TypeGrammar\DeclaredTypeParser;
 
@@ -47,7 +50,7 @@ use Docuccino\Core\TypeGrammar\DeclaredTypeParser;
  * server takes as null does not stop being one for having a key documented inside it.
  *
  * @phpstan-type BodyPathRefusal array{container: string, says: string, shared: bool}
- * @phpstan-type AdoptionNote array{mismatch: string|null, wider: list<string>, unlisted: list<string>}
+ * @phpstan-type AdoptionNote array{mismatch: string|null, wider: list<string>, unlisted: list<string>, at: array{string, Source|null, string|null}, unusable: list<Diagnostic>}
  * @phpstan-type BodyFieldsResult array{0: array<string, mixed>, 1: bool, 2: list<Diagnostic>}
  */
 final class DeclaredBodyFields
@@ -74,7 +77,7 @@ final class DeclaredBodyFields
      * @param  list<BodyParameter>  $declarations  most specific first
      * @return BodyFieldsResult
      */
-    public function apply(array $schema, array $declarations, TypeSchemaConverter $converter, ?string $site = null, ?Source $source = null, ?string $routeSignature = null, ?ComponentRegistry $components = null, ?AttributeSet $written = null): array
+    public function apply(array $schema, array $declarations, TypeSchemaConverter $converter, ?string $site = null, ?Source $source = null, ?string $routeSignature = null, ?ComponentRegistry $components = null, ?AttributeSet $written = null, string $enumNaming = RepresentationPolicy::DEFAULT_ENUM_NAMING): array
     {
         $required = [];
         $diagnostics = [];
@@ -83,7 +86,7 @@ final class DeclaredBodyFields
             // A field the server insists on is a body the server insists on, however deep the field
             // sits — and only the top level of `required` is on the root schema to say so. A written
             // `required: false` says nothing about the body: the request still carries one.
-            $documented = $this->write($schema, $declaration, $converter, $components, $site, $source, $routeSignature, $written?->fileOf($declaration), $diagnostics);
+            $documented = $this->write($schema, $declaration, $converter, $components, $site, $source, $routeSignature, $written?->fileOf($declaration), $diagnostics, $enumNaming);
             if ($documented && $declaration->required !== null) {
                 $required[$declaration->name] = $declaration->required;
             }
@@ -126,7 +129,7 @@ final class DeclaredBodyFields
      * @param  array<string, mixed>  $schema
      * @param  list<Diagnostic>  $diagnostics
      */
-    private function write(array &$schema, BodyParameter $declaration, TypeSchemaConverter $converter, ?ComponentRegistry $components, ?string $site, ?Source $source, ?string $routeSignature, ?string $file, array &$diagnostics): bool
+    private function write(array &$schema, BodyParameter $declaration, TypeSchemaConverter $converter, ?ComponentRegistry $components, ?string $site, ?Source $source, ?string $routeSignature, ?string $file, array &$diagnostics, string $enumNaming): bool
     {
         if (! FieldPath::isWellFormed($declaration->name)) {
             $diagnostics[] = new Diagnostic(
@@ -145,8 +148,8 @@ final class DeclaredBodyFields
             return false;
         }
 
-        $note = ['mismatch' => null, 'wider' => [], 'unlisted' => []];
-        $property = $this->property($declaration, $converter, $file);
+        $note = ['mismatch' => null, 'wider' => [], 'unlisted' => [], 'at' => ['#[BodyParameter(name: "'.$declaration->name.'")]'.self::on($site), $source, $routeSignature], 'unusable' => []];
+        $property = $this->property($declaration, $converter, $file, $enumNaming, $note['unusable'], $note['at']);
         // Read after the declared type is converted, which is what registers the components it names.
         $schemas = $components?->schemas() ?? [];
         $refusal = $this->place($schema, FieldPath::segments($declaration->name), $property, $declaration, $schemas, $note, []);
@@ -184,7 +187,7 @@ final class DeclaredBodyFields
      */
     private static function adoptionNotes(BodyParameter $declaration, array $note, ?string $site, ?Source $source, ?string $routeSignature): array
     {
-        $notes = [];
+        $notes = $note['unusable'];
 
         if ($note['mismatch'] !== null) {
             $notes[] = new Diagnostic(
@@ -265,13 +268,19 @@ final class DeclaredBodyFields
      * The schema one declaration states for the field it names — no shape at all where it names no type,
      * which {@see settle()} reads.
      *
+     * @param  list<Diagnostic>  $unusable
+     * @param  array{0: string, 1?: Source|null, 2?: string|null}  $at  where the declaration is written
      * @return array<string, mixed>
      */
-    private function property(BodyParameter $declaration, TypeSchemaConverter $converter, ?string $file): array
+    private function property(BodyParameter $declaration, TypeSchemaConverter $converter, ?string $file, string $enumNaming = RepresentationPolicy::DEFAULT_ENUM_NAMING, array &$unusable = [], array $at = ['']): array
     {
         $property = $declaration->type !== null
             ? $converter->toSchema($this->types->forFile($file)->parseDeclared($declaration->type))->schema
             : [];
+
+        if ($declaration->enum !== null) {
+            $property = ClosedList::over($property, $declaration->enum, $enumNaming, $unusable, $declaration->type, ...$at);
+        }
 
         // After the type keywords, so an explicit format wins over one the type string implied.
         if ($declaration->format !== null) {
@@ -388,13 +397,26 @@ final class DeclaredBodyFields
      */
     private static function settle(array $property, BodyParameter $declaration, ?array $existing, array $schemas, array &$note): array
     {
+        $values = ClosedList::values($declaration->enum ?? []);
+        if ($values !== []) {
+            $found = self::listed($existing ?? []);
+            if ($declaration->type === null) {
+                // No type is stated, so a list stays one and null is still taken.
+                $naming = EnumDecoration::namingOf(is_array($property['anyOf'] ?? null) && is_array($property['anyOf'][0]) ? $property['anyOf'][0] : $property);
+                $existing = ClosedList::over($existing ?? [], $values, $naming, $note['unusable'], null, ...$note['at']);
+                $property = array_diff_key($property, array_flip(['type', 'anyOf', 'enum', ...EnumDecoration::KEYS]));
+            }
+            if ($note['unusable'] === [] && array_diff($found, $values) !== []) {
+                $note['wider'][] = '`'.$declaration->name.'`';
+            }
+        }
         if ($existing === null || $existing === []) {
             return $declaration->type === null ? ['type' => 'string'] + $property : $property;
         }
 
         $adopted = AdoptedUnion::over($property, $existing, $schemas, $declaration->name);
         if ($adopted !== null && $adopted->schema !== null) {
-            $note['wider'] = $adopted->wider;
+            $note['wider'] = [...$note['wider'], ...$adopted->wider];
             $note['unlisted'] = $adopted->unlisted;
 
             return $adopted->schema;
@@ -403,6 +425,25 @@ final class DeclaredBodyFields
         $note['mismatch'] = $adopted?->mismatch;
 
         return SchemaKeywords::declaredOver($property, $existing);
+    }
+
+    /**
+     * The values the rules hold a field to, or each item of it where it is a list.
+     *
+     * @param  array<array-key, mixed>  $schema
+     * @return list<string|int|float|bool>
+     */
+    private static function listed(array $schema): array
+    {
+        if (is_array($schema['enum'] ?? null)) {
+            return array_values(array_filter($schema['enum'], is_scalar(...)));
+        }
+
+        // A nullable list is the first branch of two.
+        $branches = is_array($schema['anyOf'] ?? null) ? $schema['anyOf'] : [];
+        $inner = $schema['items'] ?? $schema['additionalProperties'] ?? $branches[0] ?? null;
+
+        return is_array($inner) ? self::listed($inner) : [];
     }
 
     /**

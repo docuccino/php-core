@@ -215,3 +215,16 @@ it('applies multiple actions in order', function (): void {
     expect($get['parameters'])->toHaveCount(1);
     expect($result->diagnostics)->toBe([]);
 });
+
+it('takes the names of a list with it where an overlay states another', function (string $target, mixed $update, array $expected): void {
+    $document = ['openapi' => '3.2.0', 'components' => ['schemas' => ['State' => ['type' => 'string', 'enum' => ['a', 'b'], 'x-enum-varnames' => ['A', 'B'], 'x-enumDescriptions' => ['a' => 'x', 'b' => 'y']]]]];
+    $result = (new OverlayApplier)->apply($document, overlayWith([['target' => $target, 'update' => $update]]));
+
+    expect(array_diff_key($result->document['components']['schemas']['State'], ['x-docuccino' => true]))->toBe($expected);
+})->with([
+    'on the schema' => ['$.components.schemas.State', ['enum' => ['b']], ['type' => 'string', 'enum' => ['b']]],
+    'above it' => ['$.components.schemas', ['State' => ['enum' => ['b']]], ['type' => 'string', 'enum' => ['b']]],
+    'the list alone' => ['$.components.schemas.State.enum', ['b'], ['type' => 'string', 'enum' => ['b']]],
+    'with names of its own' => ['$.components.schemas.State', ['enum' => ['b'], 'x-enum-varnames' => ['Bee']], ['type' => 'string', 'enum' => ['b'], 'x-enum-varnames' => ['Bee']]],
+    'the same list' => ['$.components.schemas.State', ['enum' => ['a', 'b'], 'x-enumDescriptions' => ['a' => 'z']], ['type' => 'string', 'enum' => ['a', 'b'], 'x-enum-varnames' => ['A', 'B'], 'x-enumDescriptions' => ['a' => 'z', 'b' => 'y']]],
+]);

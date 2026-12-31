@@ -114,8 +114,8 @@ final class ClassTypeToSchema implements TypeToSchema
             $object = DocumentedExamples::applyTo($context, $object, $fqcn, $metadata->properties);
 
             [$stated, $refused] = $types->propertyProse($fqcn, array_keys($properties));
+            $object = PropertyMembers::state($object, $stated, $context->representation()->enumNaming, $refused);
             self::report($context, $refused);
-            $object = PropertyMembers::state($object, $stated);
 
             [$hints, $refused] = $types->mockHints($fqcn, array_keys($properties));
             self::report($context, $refused);
