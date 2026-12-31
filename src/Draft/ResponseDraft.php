@@ -855,7 +855,7 @@ final class ResponseDraft
         if ($thrown !== [] && ($joined !== [] || count($thrown) < count($this->content)) && $by?->outranks(Contribution::integration('')) === false) {
             $sent = array_map(static fn (mixed $header): mixed => is_array($header) ? array_diff_key($header, ['required' => true]) : $header, $headers ?? []);
         }
-        $renamed = array_filter($joined, static fn (JoinedBody $body): bool => ! $body->isThrown || ($body->name !== null && $body->name->name !== $component));
+        $renamed = array_filter($joined, static fn (JoinedBody $body): bool => ! $body->isOfStatus && (! $body->isThrown || ($body->name !== null && $body->name->name !== $component)));
 
         return [$renamed === [] && $sent === $headers, $sent];
     }

@@ -32,14 +32,33 @@ final class DeclarationFiles
      */
     public static function of(?string $fqcn): array
     {
-        if ($fqcn === null || (! class_exists($fqcn) && ! interface_exists($fqcn) && ! trait_exists($fqcn))) {
-            return [];
-        }
+        $class = $fqcn === null ? null : self::reflect($fqcn);
 
+        return $class === null ? [] : self::forClass($class);
+    }
+
+    /**
+     * A class of the application, or null where it cannot be loaded: loading one that extends or implements what a
+     * package not installed here declares throws, and that must cost no route its documentation.
+     *
+     * @return ReflectionClass<object>|null
+     */
+    public static function reflect(string $fqcn): ?ReflectionClass
+    {
         try {
-            return self::forClass(new ReflectionClass($fqcn));
+            return class_exists($fqcn) || interface_exists($fqcn) || trait_exists($fqcn) ? new ReflectionClass($fqcn) : null;
         } catch (Throwable) {
-            return [];
+            return null;
+        }
+    }
+
+    /** `is_a()` by name, false for a class {@see reflect()} cannot load. */
+    public static function isA(string $fqcn, string $of): bool
+    {
+        try {
+            return is_a($fqcn, $of, true);
+        } catch (Throwable) {
+            return false;
         }
     }
 

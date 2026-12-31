@@ -10,7 +10,7 @@ use Docuccino\Core\Facts\ErrorName;
 use Docuccino\Core\Patch\Contribution;
 
 /**
- * The bodies a status is both returned with and thrown with ({@see JoinedBody}).
+ * The bodies a status is returned with and thrown with ({@see JoinedBody}).
  *
  * @param  array<string, mixed>  $members
  * @return array<string, mixed>
@@ -114,6 +114,46 @@ it('says the same whatever order the errors are in', function () use ($message):
     expect(array_unique($joined, SORT_REGULAR))->toHaveCount(1)
         ->and(array_map(static fn (array $body): string => $body['x-docuccino']['facts']['component'], $joined[0]['anyOf']))->toEqualCanonicalizing(['Coded', 'Stale']);
 });
+
+it('publishes the body of each error where only errors are sent', function (string $first, string $second): void {
+    $operation = new OperationDraft;
+    foreach ([$first, $second] as $member) {
+        $mapped = new ResponseDraft('409');
+        $mapped->claimComponentName('Conflict', Contribution::integration('app'), isStatusDefault: true);
+        $mapped->content('application/json')->set('type', 'object', Contribution::integration('app'));
+        $mapped->content('application/json')->set('properties', [$member => ['type' => 'string']], Contribution::integration('app'));
+        $mapped->content('application/json')->set('required', [$member], Contribution::integration('app'));
+        (new ResponseDraftApplier)->apply($operation, $mapped, 'integration:app');
+    }
+    $response = refusal($operation);
+    $schema = $response['content']['application/json']['schema'];
+
+    // One body with the members of the last would call the answer of the other invalid.
+    expect(array_map(static fn (array $body): array => $body['required'], $schema['anyOf']))->toEqualCanonicalizing([['code'], ['message']])
+        ->and($schema)->not->toHaveKeys(['type', 'properties', 'required'])
+        // Both go by the name of the status, so it is the name of what the status answers with and of neither.
+        ->and($response['x-docuccino']['facts']['component'])->toBe('Conflict')
+        ->and(json_encode($schema['anyOf']))->not->toContain('Conflict');
+})->with(['one way' => ['message', 'code'], 'the other' => ['code', 'message']]);
+
+it('publishes errors that are sent the same body as that one', function () use ($message): void {
+    $joined = JoinedBody::of(null, [thrownAs($message, new ErrorName('Conflict')), thrownAs($message, new ErrorName('Conflict')), thrownAs(objectOf(['message' => ['type' => 'string', 'const' => 'No.']]))]);
+
+    expect($joined->schema)->toBe($message)->and($joined->name?->name)->toBe('Conflict');
+});
+
+it('leaves the name of the status with the body stated with most authority', function (bool $isReversed) use ($message): void {
+    $thrown = [
+        ['by' => Contribution::integration('framework-errors')] + thrownAs(objectOf(['errors' => ['type' => 'object']]), new ErrorName('UnprocessableEntity', isStatusDefault: true)),
+        thrownAs($message, new ErrorName('UnprocessableEntity', isStatusDefault: true)),
+    ];
+    $joined = JoinedBody::of(null, $isReversed ? array_reverse($thrown) : $thrown);
+
+    // Given to both it would be the name of neither, here and in every operation that sends the first alone.
+    expect(array_map(static fn (array $body): array => [array_keys($body['properties']), $body['x-docuccino']['facts']['component'] ?? null], $joined->schema['anyOf']))
+        ->toEqualCanonicalizing([[['errors'], 'UnprocessableEntity'], [['message'], null]])
+        ->and($joined->isOfStatus)->toBeFalse();
+})->with([false, true]);
 
 it('gives a body two errors named differently neither name', function () use ($message): void {
     $of = static fn (ErrorName ...$names): ?ErrorName => JoinedBody::of($message, array_map(static fn (ErrorName $name): array => thrownAs($message, $name), $names))->name;

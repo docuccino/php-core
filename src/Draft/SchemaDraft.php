@@ -13,6 +13,7 @@ use Docuccino\Core\Patch\PatchGuard;
 use Docuccino\Core\Patch\PatchResult;
 use Docuccino\Core\Patch\Remove;
 use Docuccino\Core\Support\Arr;
+use Docuccino\Core\Support\Json;
 use Docuccino\Core\Support\JsonValue;
 use LogicException;
 
@@ -144,7 +145,7 @@ final class SchemaDraft
     }
 
     /**
-     * The bodies returned and thrown here as one, or null where it is not both, or where somebody who outranks
+     * The bodies returned and thrown here as one, or null where there is only one, or where somebody who outranks
      * inference has said what is sent.
      *
      * @internal
@@ -153,9 +154,17 @@ final class SchemaDraft
     {
         $above = Contribution::integration('');
 
-        return $this->thrown === [] || $this->properties !== [] || $this->answered?->outranksAll($above) !== true || $this->declaredBy?->outranks($above) === true
-            ? null
-            : JoinedBody::of($this->answered->resolved(), $this->thrown);
+        if ($this->thrown === [] || $this->properties !== [] || $this->declaredBy?->outranks($above) === true) {
+            return null;
+        }
+        if ($this->answered !== null) {
+            return $this->answered->outranksAll($above) ? JoinedBody::of($this->answered->resolved(), $this->thrown) : null;
+        }
+
+        // Errors alone, each sent with a body of its own: patched into one they would describe none of them.
+        return count(array_unique(array_map(Json::stable(...), array_column($this->thrown, 'schema')))) > 1
+            ? JoinedBody::of(null, $this->thrown)
+            : null;
     }
 
     /**
@@ -492,7 +501,7 @@ final class SchemaDraft
         if ($joined !== null && ! JsonValue::same($joined->schema, $data)) {
             $data = $joined->schema;
             // Whoever wrote either body wrote what is published for both.
-            $also = array_fill_keys(array_keys($data), [...array_column($this->answered()->contributions(), 'by'), ...array_column($this->thrown, 'by')]);
+            $also = array_fill_keys(array_keys($data), [...array_column($this->answered?->contributions() ?? [], 'by'), ...array_column($this->thrown, 'by')]);
         }
 
         if ($this->removed !== []) {
