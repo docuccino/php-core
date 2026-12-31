@@ -66,3 +66,13 @@ it('leads with the class asked about, so a caller reading the first entry gets t
     expect(DeclarationFiles::of(ChildShape::class)[0])->toBe(declarationFixture('ChildShape'))
         ->and(DeclarationFiles::of(BaseShape::class)[0])->toBe(declarationFixture('BaseShape'));
 });
+
+it('says whether a class is a subclass, and no for one that cannot be loaded', function (string $class, string $of, bool $is): void {
+    expect(DeclarationFiles::isSubclassOf($class, $of))->toBe($is);
+})->with([
+    'a child' => [ChildShape::class, BaseShape::class, true],
+    'itself' => [BaseShape::class, BaseShape::class, false],
+    'an unrelated class' => [LoneShape::class, BaseShape::class, false],
+    'a class that does not exist' => ['App\\Nothing\\AtAll', BaseShape::class, false],
+    'a class whose parent is not installed' => ['Docuccino\\Core\\Tests\\Fixtures\\Declaration\\UninstalledShape', BaseShape::class, false],
+]);

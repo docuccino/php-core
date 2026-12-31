@@ -67,7 +67,10 @@ final class RequestShape
         }
         $seen[$fqcn] = true;
 
-        return (SchemaConverter::typesOf($context)->sealed($fqcn) === null && self::publishedPlain($fqcn, $context) && self::keysDiffer($fqcn, $context))
+        $types = SchemaConverter::typesOf($context);
+
+        // One that encodes as a plain value is that in an answer only, so it differs whatever its keys.
+        return (self::publishedPlain($fqcn, $context) && ($types->plainValue($fqcn) !== null || ($types->sealed($fqcn) === null && self::keysDiffer($fqcn, $context))))
             || self::reachedFrom($fqcn, $context, $seen);
     }
 

@@ -37,8 +37,8 @@ $sent = static function (array $steps, bool $isTurned = false): string {
 };
 
 /** @param  array<string, mixed>  $workflows  as `docuccino.yaml` has them */
-$compile = static fn (string $json, array $workflows = [], mixed ...$more): GenerationResult => (new DocumentCompiler(new Assembler('docuccino/go'), new Validator, '0.0.0'))
-    ->compileBundle($json, new DocumentConfig('default', ['title' => 'Helpdesk', 'version' => '1.0.0'], workflows: $workflows), ...$more);
+$compile = static fn (string $json, array $workflows = [], bool $isOnly = false, mixed ...$more): GenerationResult => (new DocumentCompiler(new Assembler('docuccino/go'), new Validator, '0.0.0'))
+    ->compileBundle($json, new DocumentConfig('default', ['title' => 'Helpdesk', 'version' => '1.0.0'], workflows: $workflows, isOnlyDocument: $isOnly), ...$more);
 
 /** @return list<Diagnostic> what was reported beside the example's own */
 $reported = static fn (GenerationResult $result): array => array_values(array_filter($result->diagnostics, static fn (Diagnostic $diagnostic): bool => $diagnostic->code !== 'go.handler-opaque'));
@@ -102,6 +102,76 @@ it('reports what does not add up in words of no language', function (array $step
     'one place for two steps' => [['GET /tickets' => [['workflow' => 'a', 'order' => 1, 'id' => 'list']], 'POST /tickets' => [['workflow' => 'a', 'order' => 1, 'id' => 'open']]], [], 'workflow.order-contested'],
     'one id for two steps' => [['GET /tickets' => [['workflow' => 'a', 'order' => 1], ['workflow' => 'a', 'order' => 2]]], [], 'workflow.step-id-repeated'],
     'a step that could not be sent' => [['GET /tickets' => [['workflow' => 'a', 'unreadable' => 'a channel is no JSON']]], [], 'workflow.step-unreadable'],
+]);
+
+/** The first step has the output `made`, and the second reads what is asked for. */
+$reading = static fn (mixed $value, string $where = 'body'): array => [
+    'POST /tickets' => [['workflow' => 'a', 'order' => 1, 'id' => 'open', 'outputs' => ['made' => '$response.body#/id', 'made.by' => '$response.body#/id']]],
+    'GET /tickets' => [['workflow' => 'a', 'order' => 2, 'id' => 'list', $where => $value]],
+];
+$takes = static fn (array $schema): array => ['a' => ['inputs' => $schema]];
+
+it('says where a step reads what nothing has, and what there is', function (mixed $value, string $where, string $code, string $place, string $there) use ($sent, $compile, $reported, $reading, $takes): void {
+    $said = $reported($compile($sent($reading($value, $where)), $takes(['type' => 'object', 'properties' => ['email' => ['type' => 'string'], 'name' => ['type' => 'string']]]), isOnly: true));
+
+    expect(array_column($said, 'code'))->toBe([$code])
+        ->and($said[0]->message)->toContain('"list"', '"a"', $place)
+        ->and($said[0]->help)->toContain($there)
+        ->and($said[0]->message.$said[0]->help)->not->toMatch('/#\[|php|attribute|enum/i');
+})->with([
+    'an input, in a parameter' => [['status' => '$inputs.nope'], 'parameters', 'workflow.input-undeclared', 'its parameter `status`', '`$inputs.email`, `$inputs.name`'],
+    'an input, deep in a body' => [['who' => [['mail' => '$inputs.nope']]], 'body', 'workflow.input-undeclared', 'its body at `/who/0/mail`', '`$inputs.email`, `$inputs.name`'],
+    'an input, within a text' => [['subject' => 'From {$inputs.nope}'], 'body', 'workflow.input-undeclared', 'its body at `/subject`', '`$inputs.email`, `$inputs.name`'],
+    'an input, in an output' => [['x' => '$inputs.nope'], 'outputs', 'workflow.input-undeclared', 'its output `x`', '`$inputs.email`, `$inputs.name`'],
+    'an input below an object that JSON alone can hold' => [['0' => '$inputs.nope'], 'body', 'workflow.input-undeclared', 'its body at `/0`', '`$inputs.email`, `$inputs.name`'],
+    'an output its step does not state' => [['id' => '$steps.open.outputs.nope'], 'body', 'workflow.output-unresolved', 'its body at `/id`', '`$steps.open.outputs.made`'],
+    'a step there is not' => [['id' => '$steps.nope.outputs.made'], 'body', 'workflow.output-unresolved', 'its body at `/id`', '`$steps.open.outputs.made`'],
+    'an output of its own' => [['id' => '$steps.list.outputs.made'], 'body', 'workflow.output-unresolved', 'its body at `/id`', '`$steps.open.outputs.made`'],
+]);
+
+it('says nothing where it cannot know, or where the name is right', function (mixed $value, array $inputs, bool $isOnly) use ($sent, $compile, $reported, $reading, $takes): void {
+    expect($reported($compile($sent($reading(['x' => $value])), $inputs === [] ? [] : $takes($inputs), isOnly: $isOnly)))->toBe([]);
+})->with([
+    'a workflow that does not say what it takes' => ['$inputs.nope', [], true],
+    'inputs without a list of names' => ['$inputs.nope', ['type' => 'object'], true],
+    'inputs that take more than they list' => ['$inputs.nope', ['properties' => ['a' => []], 'additionalProperties' => true], true],
+    'inputs that take more of one kind' => ['$inputs.nope', ['properties' => ['a' => []], 'patternProperties' => ['^n' => []]], true],
+    'inputs described in another place' => ['$inputs.nope', ['properties' => ['a' => []], 'allOf' => [['$ref' => '#/x']]], true],
+    'an input that is only required' => ['$inputs.nope', ['properties' => ['a' => []], 'required' => ['nope']], true],
+    'an input that is there' => ['$inputs.a', ['properties' => ['a' => []]], true],
+    'a part of an input' => ['$inputs.a.city', ['properties' => ['a' => []]], true],
+    'an input with a dot in its name' => ['{$inputs.a.city}', ['properties' => ['a.city' => []]], true],
+    'an output with a dot in its name' => ['$steps.open.outputs.made.by', [], true],
+    'a part of an output' => ['$steps.open.outputs.made#/id', [], true],
+    'a text that only mentions one' => ['Costs $inputs.nope or $steps.open.outputs.nope', ['properties' => ['a' => []]], true],
+    'a step that may be in another document' => ['$steps.nope.outputs.made', [], false],
+]);
+
+it('reports an input that a closed schema does not take', function () use ($sent, $compile, $reported, $reading, $takes): void {
+    $said = $reported($compile($sent($reading(['x' => '$inputs.nope'])), $takes(['properties' => ['a' => []], 'additionalProperties' => false])));
+
+    expect(array_column($said, 'code'))->toBe(['workflow.input-undeclared']);
+});
+
+it('says nothing of a step that is missing beside one it could not read', function () use ($sent, $compile, $reported, $reading): void {
+    $steps = $reading(['id' => '$steps.lost.outputs.made']);
+    $steps['POST /tickets'][] = ['workflow' => 'a', 'unreadable' => 'a channel is no JSON'];
+
+    expect(array_column($reported($compile($sent($steps), isOnly: true)), 'code'))->toBe(['workflow.step-unreadable']);
+});
+
+it('reports what a workflow hands back and nothing has', function (string $expression, array $codes) use ($sent, $compile, $reported, $reading): void {
+    $said = $reported($compile($sent($reading(['x' => 1])), ['a' => ['inputs' => ['properties' => ['b' => []]], 'outputs' => ['result' => $expression]]], isOnly: true));
+
+    expect(array_column($said, 'code'))->toBe($codes);
+    if ($said !== []) {
+        expect($said[0]->message)->toContain('its output `result`')->not->toContain('The step');
+    }
+})->with([
+    'an output that is there' => ['$steps.open.outputs.made', []],
+    'an output its step does not state' => ['$steps.open.outputs.nope', ['workflow.output-unresolved']],
+    'a step there is not' => ['$steps.nope.outputs.y', ['workflow.output-unresolved']],
+    'an input there is not' => ['$inputs.nope', ['workflow.input-undeclared']],
 ]);
 
 it('says nothing of a step whose operation it does not publish', function () use ($sent, $compile, $workflows, $reported): void {

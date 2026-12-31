@@ -162,12 +162,11 @@ final class WorkflowAssembly implements DocumentTransformer, RouteNoteCollector
         }
 
         self::reportContestedOrder($id, $declared, $published, $context);
-        self::reportDanglingOutputs($id, $steps, $context);
 
         /** @var array<string, mixed> $bag */
         $bag = is_array($configured[$id] ?? null) ? $configured[$id] : [];
 
-        return new Workflow(
+        $workflow = new Workflow(
             id: $id,
             steps: $steps,
             summary: self::text($bag, 'summary'),
@@ -175,6 +174,15 @@ final class WorkflowAssembly implements DocumentTransformer, RouteNoteCollector
             inputs: self::map($bag['inputs'] ?? null),
             outputs: self::expressions($bag['outputs'] ?? null),
         );
+
+        // A step that could not be read may be the one a reference names, and it is reported already.
+        $isWhole = $context->config->isOnlyDocument && ! array_any($declared, static fn (array $step): bool => is_string($step[DeclaredSteps::UNREADABLE] ?? null));
+
+        foreach (WorkflowReferences::audit($workflow, $isWhole) as $diagnostic) {
+            $context->report($diagnostic);
+        }
+
+        return $workflow;
     }
 
     /**
@@ -482,86 +490,6 @@ final class WorkflowAssembly implements DocumentTransformer, RouteNoteCollector
                 ));
             }
         }
-    }
-
-    /**
-     * A step reading an output no earlier step produces. The one report that makes authoring a workflow
-     * across several files safe: nothing else notices that the step the expression names was deleted,
-     * renamed, or simply never wrote that output — and an Arazzo runner meets it as a null at run time.
-     *
-     * @param  list<WorkflowStep>  $steps
-     */
-    private static function reportDanglingOutputs(string $workflow, array $steps, DocumentContext $context): void
-    {
-        // Only a step THIS document publishes can be judged. A reference naming one it does not is the
-        // split-document case — one workflow's steps can live in documents that do not overlap — and a
-        // report there fires on every build of every application that splits its routes, which is the
-        // population this class promises silence for. What stays reportable is the half an author can
-        // act on: a step that is here and produces no such output, or produces it later.
-        $here = [];
-
-        foreach ($steps as $step) {
-            $here[$step->id] = true;
-        }
-
-        $available = [];
-
-        foreach ($steps as $step) {
-            foreach (self::references($step) as $reference) {
-                if (! isset($here[self::referencedStep($reference)])) {
-                    continue;
-                }
-
-                if (! isset($available[$reference])) {
-                    $context->report(new Diagnostic(
-                        severity: Severity::Warning,
-                        code: 'workflow.output-unresolved',
-                        message: sprintf(
-                            'The step "%s" of the workflow "%s" reads `%s`, which no earlier step of it produces.',
-                            $step->id,
-                            $workflow,
-                            $reference,
-                        ),
-                        help: 'An output is readable only after the step that declares it has run. Check the output name, and that the step producing it declares that output and comes earlier in the order.',
-                    ));
-                }
-            }
-
-            foreach (array_keys($step->outputs) as $name) {
-                $available['$steps.'.$step->id.'.outputs.'.$name] = true;
-            }
-        }
-    }
-
-    /** The step a `$steps.<id>.outputs.<name>` reference names. */
-    private static function referencedStep(string $reference): string
-    {
-        return explode('.', $reference)[1] ?? '';
-    }
-
-    /**
-     * Every `$steps.<id>.outputs.<name>` a step reads, in its parameters and in its body.
-     *
-     * @return list<string>
-     */
-    private static function references(WorkflowStep $step): array
-    {
-        $values = array_map(static fn (StepParameter $parameter): mixed => $parameter->value, $step->parameters);
-
-        if ($step->body !== null) {
-            $values[] = $step->body->payload;
-        }
-
-        $found = [];
-        array_walk_recursive($values, static function (mixed $value) use (&$found): void {
-            if (is_string($value) && preg_match_all('/\$steps\.[A-Za-z0-9_-]+\.outputs\.[A-Za-z0-9_-]+/', $value, $matches) > 0) {
-                foreach ($matches[0] as $match) {
-                    $found[$match] = true;
-                }
-            }
-        });
-
-        return array_keys($found);
     }
 
     private static function unnameable(string $kind, string $name): Diagnostic

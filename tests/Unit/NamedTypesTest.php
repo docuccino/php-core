@@ -134,11 +134,18 @@ it('asks about an object in the order its schema is written, and nothing the sid
 
     // With no mapper for the enum or the union, every question left is about the object.
     expect($types->asked)->toBe([
-        'sealed', 'publishedId', 'componentName', 'declarationFiles', 'properties', 'hiddenProperties',
+        'plainValue', 'sealed', 'publishedId', 'componentName', 'declarationFiles', 'properties', 'hiddenProperties',
         'hidesProperty', 'writesProperty', 'hidesProperty', 'writesProperty', 'hidesProperty', 'writesProperty',
         'hidesProperty', // the ledger; the margin is already out by name
         'unmatchedHidden', 'publishableName', 'propertyProse', 'mockHints', 'description',
     ]);
+});
+
+it('publishes a type sent as a plain value as the lookup says, except where a client would send it', function (): void {
+    $published = static fn (bool $request): array => (new SchemaConverter([new ClassTypeToSchema], new NullTypeEngine, new ComponentRegistry, request: $request, types: new StatedTypes))->toSchema(new ClassT(StatedTypes::PLAIN))->schema;
+
+    expect($published(false))->toBe(['type' => 'string'])
+        ->and($published(true))->toBe(['type' => 'object']);
 });
 
 it('answers a context written outside this repository as it answers its own', function (): void {

@@ -27,6 +27,9 @@ final class StatedTypes implements NamedTypes
 
     public const string OBJECT = 'Billing.Invoice';
 
+    /** Sent as a string. */
+    public const string PLAIN = 'Billing.Reference';
+
     public const string SEALED = 'Billing.Document';
 
     /** @var list<string> */
@@ -94,6 +97,11 @@ final class StatedTypes implements NamedTypes
         $this->knows($name, __FUNCTION__);
 
         return 'the invoice';
+    }
+
+    public function plainValue(string $name): ?array
+    {
+        return $this->knows($name, __FUNCTION__, self::PLAIN) ? ['type' => 'string'] : null;
     }
 
     public function sealed(string $name): ?array

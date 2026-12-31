@@ -109,6 +109,81 @@ it('scans inline schemas, not only components', function (): void {
         ->and($findings[0]->message)->toContain('an API key');
 });
 
+/** A workflow that takes a password and sends an API key in the query, beside $paths. */
+function workflowTaking(array $password, array $paths = []): array
+{
+    return ['paths' => $paths, 'x-docuccino' => ['workflows' => [[
+        'id' => 'sign-in',
+        'inputs' => ['type' => 'object', 'properties' => ['password' => $password, 'account' => ['type' => 'object', 'properties' => ['token' => ['type' => 'string']]]]],
+        'steps' => [['id' => 'open', 'parameters' => [['name' => 'api_key', 'in' => 'query', 'value' => '$inputs.account']]]],
+    ]]]];
+}
+
+/*
+ * An input is what the client sends to start, and no server answers with it, so nobody can leak one. A step's parameter
+ * is the operation's, which is where it is reported.
+ */
+it('says nothing about the names in a workflow', function (): void {
+    expect(lintFindings(workflowTaking(['type' => 'string'])))->toBe([])
+        ->and(lintFindings(workflowTaking(['type' => 'string', 'default' => ''])))->toBe([]);
+});
+
+// With a value beside the name it is no longer something the client brings: the document holds a password.
+it('reports an input that comes with a password of its own', function (string $member, mixed $value): void {
+    $findings = lintFindings(workflowTaking(['type' => 'string', $member => $value]));
+
+    expect($findings)->toHaveCount(1)
+        ->and($findings[0]->message)->toContain('/x-docuccino/workflows/0/inputs/properties/password/'.$member.' looks like a password');
+})->with([
+    'a default' => ['default', 'hunter2'],
+    'an example' => ['example', 'hunter2'],
+    'examples' => ['examples', ['hunter2']],
+    'a constant' => ['const', 'hunter2'],
+    'a choice' => ['enum', ['hunter2', 'hunter3']],
+]);
+
+it('reads the values in a workflow, and the operation a step sends to', function (): void {
+    $operation = ['/x' => ['get' => ['parameters' => [['name' => 'api_key', 'in' => 'query']]]]];
+    $messages = array_column(lintFindings(workflowTaking(['type' => 'string', 'default' => 'AKIA'.'IOSFODNN7EXAMPLE'], $operation)), 'message');
+
+    expect($messages)->toHaveCount(2)
+        ->and($messages[0])->toContain('/paths/~1x/get/parameters/query:api_key/name')
+        ->and($messages[1])->toContain('/x-docuccino/workflows/0/inputs/properties/password/default');
+});
+
+it('reads a real key wherever a workflow writes one', function (array $workflow, string $pointer): void {
+    $findings = lintFindings(['x-docuccino' => ['workflows' => [['id' => 'pay'] + $workflow]]]);
+
+    expect($findings)->toHaveCount(1)
+        ->and($findings[0]->message)->toContain('/x-docuccino/workflows/0/'.$pointer.' looks like an AWS access key id');
+})->with([
+    'a parameter of a step' => [['steps' => [['parameters' => [['name' => 'page', 'in' => 'query', 'value' => 'AKIAIOSFODNN7EXAMPLE']]]]], 'steps/0/parameters/query:page/value'],
+    'a value with members' => [['steps' => [['parameters' => [['name' => 'page', 'in' => 'query', 'value' => ['id' => 'AKIAIOSFODNN7EXAMPLE']]]]]], 'steps/0/parameters/query:page/value/id'],
+    'the body of a step' => [['steps' => [['body' => ['contentType' => 'application/json', 'payload' => ['default' => ['id' => 'AKIAIOSFODNN7EXAMPLE']]]]]], 'steps/0/body/payload/default/id'],
+    'a body that is text' => [['steps' => [['body' => ['contentType' => 'text/plain', 'payload' => 'AKIAIOSFODNN7EXAMPLE']]]], 'steps/0/body/payload'],
+    'what is put into that body' => [['steps' => [['body' => ['contentType' => 'application/json', 'payload' => [], 'replacements' => [['target' => '/id', 'value' => 'AKIAIOSFODNN7EXAMPLE']]]]]], 'steps/0/body/replacements/0/value'],
+    'an output of a step' => [['steps' => [['outputs' => ['id' => 'AKIAIOSFODNN7EXAMPLE']]]], 'steps/0/outputs/id'],
+    'an output of the workflow' => [['outputs' => ['id' => 'AKIAIOSFODNN7EXAMPLE']], 'outputs/id'],
+    'what a step compares with' => [['steps' => [['successCriteria' => [['condition' => '$response.body#/id == AKIAIOSFODNN7EXAMPLE']]]]], 'steps/0/successCriteria/0/condition'],
+]);
+
+it('takes no runtime expression for a value', function (): void {
+    expect(lintFindings(['x-docuccino' => ['workflows' => [['id' => 'pay', 'steps' => [[
+        'parameters' => [['name' => 'to', 'in' => 'query', 'value' => 'https://{$inputs.user}:{$inputs.password}@example.com']],
+        'body' => ['contentType' => 'application/json', 'payload' => ['token' => '$steps.open.outputs.token']],
+        'outputs' => ['token' => '$response.body#/token'],
+    ]]]]]]))->toBe([]);
+});
+
+it('reads braces as text anywhere else', function (): void {
+    expect(lintFindings(['components' => ['schemas' => ['A' => ['example' => '{$AKIAIOSFODNN7EXAMPLE}']]]]))->toHaveCount(1);
+});
+
+// What a workflow calls a value is a member like any other elsewhere.
+it('reads those members in a workflow alone', function (): void {
+    expect(lintFindings(['paths' => ['/x' => ['get' => ['x-note' => ['payload' => 'AKIAIOSFODNN7EXAMPLE']]]]]))->toBe([]);
+});
+
 // --- Value scan (known credential shapes) -----------------------------------
 
 /**

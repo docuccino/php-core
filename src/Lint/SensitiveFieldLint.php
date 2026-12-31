@@ -31,6 +31,10 @@ use Docuccino\Core\Extensions\Ordering\Priorities;
  * `Referer` headers, where a header never is. Only `query` and `path` are read, for that reason —
  * {@see self::EXPOSED_LOCATIONS}.
  *
+ * Inside `x-docuccino.workflows` a name alone is no finding: an input is what the client sends to start, and a
+ * step's parameter is the operation's, where it is reported. An input that comes with a value is one, and every
+ * value a step writes down is read too.
+ *
  * It reads only the emitted UIR, no framework deps, so the reference CLI and other-language
  * producers run the identical rule; the Laravel adapter just maps `lint.leakage` config onto the
  * options and registers it. Pinned to run last so the pointers it publishes are the pointers the
@@ -50,6 +54,9 @@ final class SensitiveFieldLint implements DocumentLint
 {
     /** The members whose contents are published illustrative values rather than structure. */
     private const VALUE_KEYS = ['example', 'examples', 'const', 'enum', 'default'];
+
+    /** What a workflow holds values in beside those: what its steps send, read out and compare with. */
+    private const WORKFLOW_VALUE_KEYS = [...self::VALUE_KEYS, 'value', 'payload', 'outputs', 'condition'];
 
     /**
      * The parameter locations where a sensitive NAME is the defect rather than the design. A
@@ -124,10 +131,12 @@ final class SensitiveFieldLint implements DocumentLint
             $this->keywords($node, $path, $written, $findings);
         }
 
+        $values = self::valueKeys($path);
+
         // A value member was scanned whole above. An `x-` member is still walked: what it publishes can
         // leak as readily as a schema does.
         foreach ($node as $key => $child) {
-            if (is_array($child) && ! ($inNameMap === null && in_array((string) $key, self::VALUE_KEYS, true))) {
+            if (is_array($child) && ! ($inNameMap === null && in_array((string) $key, $values, true))) {
                 $this->walk($child, [...$path, self::token($path, $key, $child)], [...$written, (string) $key], $findings, DocumentMembers::nameMap((string) $key, $inNameMap));
             }
         }
@@ -161,29 +170,73 @@ final class SensitiveFieldLint implements DocumentLint
      */
     private function keywords(array $node, array $path, array $written, array &$findings): void
     {
+        $isWorkflow = self::isWorkflow($path);
+
         $properties = $node['properties'] ?? null;
         if (is_array($properties)) {
             foreach ($properties as $name => $schema) {
                 $label = $this->options->match((string) $name);
-                if ($label !== null) {
-                    $findings[] = self::finding((string) $name, [...$path, 'properties', (string) $name], [...$written, 'properties', (string) $name], $label, 'property');
+                if ($label === null) {
+                    continue;
+                }
+
+                $at = [...$path, 'properties', (string) $name];
+                $writtenAt = [...$written, 'properties', (string) $name];
+
+                if (! $isWorkflow) {
+                    $findings[] = self::finding((string) $name, $at, $writtenAt, $label, 'property');
+                } elseif (($member = self::ownValue($schema)) !== null) {
+                    $findings[] = self::finding((string) $name, [...$at, $member], [...$writtenAt, $member], $label, 'value');
                 }
             }
         }
 
         $parameters = $node['parameters'] ?? null;
-        if (is_array($parameters)) {
+        if (is_array($parameters) && ! $isWorkflow) {
             $at = [...$path, 'parameters'];
             foreach ($parameters as $key => $parameter) {
                 $this->scanParameter($parameter, [...$at, self::token($at, $key, $parameter)], [...$written, 'parameters', (string) $key], $findings);
             }
         }
 
-        foreach (self::VALUE_KEYS as $key) {
+        foreach (self::valueKeys($path) as $key) {
             if (array_key_exists($key, $node)) {
                 $this->scanValue($node[$key], $key, [...$path, $key], [...$written, $key], $findings);
             }
         }
+    }
+
+    /** @param  list<string>  $path */
+    private static function isWorkflow(array $path): bool
+    {
+        return array_slice($path, 0, 2) === ['x-docuccino', 'workflows'];
+    }
+
+    /**
+     * @param  list<string>  $path
+     * @return list<string>
+     */
+    private static function valueKeys(array $path): array
+    {
+        return self::isWorkflow($path) ? self::WORKFLOW_VALUE_KEYS : self::VALUE_KEYS;
+    }
+
+    /** The member an input states a text of its own in, unless its shape gives that text away already. */
+    private static function ownValue(mixed $schema): ?string
+    {
+        if (! is_array($schema)) {
+            return null;
+        }
+
+        foreach (self::VALUE_KEYS as $member) {
+            $texts = array_filter((array) ($schema[$member] ?? []), static fn (mixed $text): bool => is_string($text) && $text !== '');
+
+            if ($texts !== []) {
+                return array_any($texts, static fn (string $text): bool => CredentialShapes::label($text) !== null) ? null : $member;
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -239,6 +292,11 @@ final class SensitiveFieldLint implements DocumentLint
             }
 
             return;
+        }
+
+        // In a workflow, a runtime expression stands for a value the document does not hold.
+        if (is_string($value) && self::isWorkflow($path)) {
+            $value = (string) preg_replace('/\{\$[^}]*\}/', '', $value);
         }
 
         $label = is_string($value) ? CredentialShapes::label($value) : null;

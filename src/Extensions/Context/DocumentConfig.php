@@ -105,6 +105,8 @@ final readonly class DocumentConfig
         public string $versioning = self::VERSIONING_DEFAULT,
         public ?TagMapper $tagMapper = null,
         public array $raw = [],
+        // Whether the application publishes no other document, so that what is missing here is nowhere else.
+        public bool $isOnlyDocument = false,
     ) {}
 
     /** Apply the document's tag mapper (identity when none is configured). */

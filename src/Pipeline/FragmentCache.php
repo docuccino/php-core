@@ -75,6 +75,7 @@ final readonly class FragmentCache
         private string $specVersion,
         private string $identityVersion,
         private FileDigests $digests = new FileDigests,
+        private ?AttributeConstants $constants = new AttributeConstants,
     ) {
         // A directory no filesystem call can accept is a cache that is OFF, not a build that dies:
         // every read and write below would raise on it ({@see ConfinedPath::holdable()}), and `@` does
@@ -183,15 +184,17 @@ final readonly class FragmentCache
 
     /**
      * This cache's keys, stored under `$path` and enabled whatever this one is: somewhere the workers of one
-     * build can leave fragments for it to read back, even where the configured store keeps none.
+     * build can leave fragments for it to read back, even where the configured store keeps none. No build after
+     * this one reads them, so where a constant is written is not looked for.
      */
     public function writingTo(string $path): self
     {
-        return new self(true, $path, $this->toolVersion, $this->specVersion, $this->identityVersion);
+        return new self(true, $path, $this->toolVersion, $this->specVersion, $this->identityVersion, constants: null);
     }
 
     /**
-     * @param  list<string>  $dependencyFiles  the ActionAnalysis dependency files for this route
+     * @param  list<string>  $dependencyFiles  the ActionAnalysis dependency files for this route; those writing a
+     *                                         constant their attributes name are added here, for every attribute
      */
     public function put(string $key, OperationFragment $fragment, array $dependencyFiles): void
     {
@@ -200,7 +203,7 @@ final readonly class FragmentCache
         }
 
         $dependencies = [];
-        foreach (array_values(array_unique($dependencyFiles)) as $file) {
+        foreach ($this->constants?->with($dependencyFiles) ?? array_values(array_unique($dependencyFiles)) as $file) {
             $dependencies[] = ['file' => $file, 'hash' => $this->recorded($file)];
         }
 

@@ -89,6 +89,13 @@ interface NamedTypes
     public function publishableName(string $name): string;
 
     /**
+     * The schema of the plain value the type is sent as, null for one sent as an object or that does not say.
+     *
+     * @return array<string, mixed>|null
+     */
+    public function plainValue(string $name): ?array;
+
+    /**
      * The types a value of this one is limited to, in the order declared, beside what the declaration names that is
      * not one. Null for a type that limits nothing, or is one of its own values.
      *

@@ -26,7 +26,7 @@ use Docuccino\Core\Support\NameList;
  * knows of the class it asks {@see NamedTypes}, each question only once it needs the answer. Being the
  * framework-agnostic fallback, it is the ONLY mapper a plain DTO reaches, so it leaves the component name
  * and diff identity to {@see ComponentHoist}'s lookup rather than forcing the short name. A sealed type
- * publishes the union of what it permits.
+ * publishes the union of what it permits, and one that encodes as a plain value that value.
  */
 final class ClassTypeToSchema implements TypeToSchema
 {
@@ -47,6 +47,14 @@ final class ClassTypeToSchema implements TypeToSchema
 
         $fqcn = $type->fqcn;
         $types = SchemaConverter::typesOf($context);
+
+        // Only an answer is encoded: a client sends no such object.
+        $plain = $context->describesRequest() ? null : $types->plainValue($fqcn);
+        if ($plain !== null) {
+            $context->dependsOn(...$types->declarationFiles($fqcn));
+
+            return new SchemaResult($plain, 0.9);
+        }
 
         $sealed = $types->sealed($fqcn);
         if ($sealed !== null) {

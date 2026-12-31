@@ -6,6 +6,7 @@ namespace Docuccino\Core\Extensions\Schema;
 
 use ReflectionClass;
 use Throwable;
+use UnitEnum;
 
 /**
  * The files a class's declaration spans: its own, every parent's, and every trait flattened into any of
@@ -52,11 +53,43 @@ final class DeclarationFiles
         }
     }
 
-    /** `is_a()` by name, false for a class {@see reflect()} cannot load. */
+    /**
+     * `enum_exists()` for a class {@see reflect()} may not be able to load.
+     *
+     * @phpstan-assert-if-true =class-string<UnitEnum> $fqcn
+     */
+    public static function isEnum(string $fqcn): bool
+    {
+        try {
+            return enum_exists($fqcn);
+        } catch (Throwable) {
+            return false;
+        }
+    }
+
+    /**
+     * `is_a()` by name for one.
+     *
+     * @phpstan-assert-if-true =class-string $fqcn
+     */
     public static function isA(string $fqcn, string $of): bool
     {
         try {
             return is_a($fqcn, $of, true);
+        } catch (Throwable) {
+            return false;
+        }
+    }
+
+    /**
+     * `is_subclass_of()` by name for one, so false for a class against itself.
+     *
+     * @phpstan-assert-if-true =class-string $fqcn
+     */
+    public static function isSubclassOf(string $fqcn, string $of): bool
+    {
+        try {
+            return is_subclass_of($fqcn, $of, true);
         } catch (Throwable) {
             return false;
         }

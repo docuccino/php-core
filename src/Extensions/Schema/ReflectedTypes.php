@@ -82,6 +82,11 @@ final class ReflectedTypes implements NamedTypes
         return ClassNames::publishable($name);
     }
 
+    public function plainValue(string $name): ?array
+    {
+        return PlainValue::schema($name);
+    }
+
     public function sealed(string $name): ?array
     {
         $sealed = SealedHierarchy::of($name);
