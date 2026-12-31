@@ -237,7 +237,10 @@ final class BuildWorkers implements TaskRunner
         }, $this->holds);
     }
 
-    /** Whether the host settled this process for a fork; one that could not has the build work alone. */
+    /**
+     * Whether the host settled this process for a fork; one that could not has the build work alone, and so
+     * does one that would share an open phar with its workers.
+     */
     private function settled(): bool
     {
         try {
@@ -245,10 +248,25 @@ final class BuildWorkers implements TaskRunner
                 ($this->beforeFork)();
             }
 
-            return true;
+            return ! self::holdsPhar();
         } catch (Throwable) {
             return false;
         }
+    }
+
+    /**
+     * Whether a file inside a phar is open here. PHP keeps the phar itself open for as long as one is, and a
+     * fork shares its read position: two processes loading a class from it at once get each other's bytes.
+     */
+    private static function holdsPhar(): bool
+    {
+        foreach (get_resources('stream') as $stream) {
+            if (str_starts_with(stream_get_meta_data($stream)['uri'] ?? '', 'phar://')) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

@@ -793,3 +793,43 @@ it('sends a task\'s answer as data behind its length, and nothing at all for a t
         ->and($sent(static fn (): string => 'answer', static fn () => throw new RuntimeException('a hook that failed')))->toBe('')
         ->and($order)->toBe(['let go', 'let go', 'let go', 'hook', 'task', 'let go', 'let go']);
 });
+
+/** An archive with one file in it, and that file open: a fork would share the archive's read position. */
+function openPhar(string $out): mixed
+{
+    (new PharData($out.'/archive.tar'))->addFromString('held.txt', 'held');
+
+    return fopen('phar://'.$out.'/archive.tar/held.txt', 'r');
+}
+
+it('forks no worker while a file in a phar is open, and leaves the units to the build', function (): void {
+    $held = openPhar($this->out);
+    $workers = new BuildWorkers(static fn (): int => 3);
+
+    $workers->run(2, workerUnits([1, 1]), recordingBuild($this->out));
+    expect(builtBy($this->out))->toBe([]);
+
+    fclose($held);
+    $workers->run(2, workerUnits([1, 1]), recordingBuild($this->out));
+    expect(builtBy($this->out))->toHaveCount(2);
+});
+
+it('does a task itself while a file in a phar is open', function (): void {
+    $held = openPhar($this->out);
+    $workers = new BuildWorkers(static fn (): int => 3);
+
+    expect($workers->later(static fn (): int => (int) getmypid())())->toBe(getmypid())
+        ->and($workers->answered())->toBe(0);
+
+    fclose($held);
+    expect($workers->later(static fn (): int => (int) getmypid())())->not->toBe(getmypid())
+        ->and($workers->answered())->toBe(1);
+});
+
+it('forks where the host lets go of the phar first', function (): void {
+    $held = openPhar($this->out);
+
+    (new BuildWorkers(static fn (): int => 3, beforeFork: static fn () => fclose($held)))->run(2, workerUnits([1, 1]), recordingBuild($this->out));
+
+    expect(builtBy($this->out))->toHaveCount(2);
+});

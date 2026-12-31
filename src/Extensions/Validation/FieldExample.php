@@ -90,7 +90,11 @@ final class FieldExample
 
         /** @var list<Diagnostic> $diagnostics */
         $diagnostics = [];
-        $candidate = $node->exampleProposal ?? self::derive($node->keywords, $policy, $path, $diagnostics);
+        $candidate = $node->exampleProposal;
+        // A value list outranks a proposal it doesn't hold: `date` beside `in` has its own dates to show.
+        if ($candidate === null || (isset($node->keywords['enum']) && self::rejection($node->keywords, $candidate[0]) !== null)) {
+            $candidate = self::derive($node->keywords, $policy, $path, $diagnostics);
+        }
 
         if ($candidate === null || self::rejection($node->keywords, $candidate[0]) !== null) {
             return $diagnostics;
