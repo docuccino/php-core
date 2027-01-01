@@ -251,3 +251,16 @@ it('answers the name rule and its wording as the one core owns', function (): vo
         ->and((new ComponentRegistry)->isLegalName('NotFound'))->toBeTrue()
         ->and((new ComponentRegistry)->isLegalName('Not Found'))->toBeFalse();
 });
+
+it('points a schema at other components wherever it refers to one, and leaves what it states', function (): void {
+    $ref = static fn (string $name): array => ['$ref' => '#/components/schemas/'.$name];
+    $schema = static fn (string $name): array => [
+        'type' => 'object',
+        'properties' => ['default' => $ref($name), 'examples' => ['type' => 'array', 'items' => $ref($name)], 'other' => $ref('Other')],
+        'oneOf' => [$ref($name)],
+        'discriminator' => ['propertyName' => 'kind', 'mapping' => ['a' => '#/components/schemas/'.$name]],
+        'example' => $ref('Tag'),
+    ];
+
+    expect((new ComponentRegistry)->withSchemaReferences($schema('Tag'), static fn (string $name): string => $name === 'Tag' ? 'TagSparse' : $name))->toBe($schema('TagSparse'));
+});

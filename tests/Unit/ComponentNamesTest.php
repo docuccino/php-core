@@ -26,6 +26,22 @@ it('publishes a name off what the schema is, not off the slot it landed in', fun
         ['Article' => claim('Article', 'article.v1#request'), 'Article_2' => claim('Article', 'article.v1')],
         ['Article' => 'ArticleRequest', 'Article_2' => 'Article'],
     ],
+    'a class called as the sparse shape of another moves that shape and its class together' => [
+        ['Invoice' => claim('Invoice', 'App\\Models\\Invoice'), 'InvoiceSparse' => claim('Invoice', 'App\\Models\\Invoice#sparse'), 'InvoiceSparse_2' => claim('InvoiceSparse', 'App\\Data\\InvoiceSparse')],
+        ['Invoice' => 'ModelsInvoice', 'InvoiceSparse' => 'ModelsInvoiceSparse', 'InvoiceSparse_2' => 'DataInvoiceSparse'],
+    ],
+    'a class of the same name moves the sparse shape with its class' => [
+        ['Invoice' => claim('Invoice', 'App\\Models\\Invoice'), 'InvoiceSparse' => claim('Invoice', 'App\\Models\\Invoice#sparseWithRelations'), 'Invoice_2' => claim('Invoice', 'App\\Data\\Invoice')],
+        ['Invoice' => 'ModelsInvoice', 'InvoiceSparse' => 'ModelsInvoiceSparseWithRelations', 'Invoice_2' => 'DataInvoice'],
+    ],
+    'a class called sparse itself has a sparse shape beside it' => [
+        ['InvoiceSparse' => claim('InvoiceSparse', 'App\\Models\\InvoiceSparse'), 'InvoiceSparse_2' => claim('InvoiceSparse', 'App\\Models\\InvoiceSparse#sparse')],
+        ['InvoiceSparse_2' => 'InvoiceSparseSparse'],
+    ],
+    'the sparse shape of a class nothing contests moves nothing' => [
+        ['Invoice' => claim('Invoice', 'App\\Models\\Invoice'), 'Invoice_2' => claim('Invoice', 'App\\Models\\Invoice#sparse')],
+        ['Invoice_2' => 'InvoiceSparse'],
+    ],
     'a request whose name already says request does not say it twice' => [
         ['StoreWidgetRequest' => claim('StoreWidgetRequest', 'App\\Http\\Requests\\StoreWidgetRequest#request')],
         [],

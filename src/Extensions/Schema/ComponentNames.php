@@ -26,6 +26,12 @@ final class ComponentNames
     /** The head of every component reference; the bucket and name follow it. */
     private const PREFIX = '#/components/';
 
+    /**
+     * The facet of a class's shape with no member required, for an operation that lets a request choose them. More may
+     * follow it, as in `sparsePage`. Its component keeps beside the class's own in name.
+     */
+    public const string SPARSE = 'sparse';
+
     /** Characters of the identity hash a claim nothing else separates falls back to — 40 bits. */
     private const DISCRIMINATOR = 8;
 
@@ -101,7 +107,7 @@ final class ComponentNames
     private static function settle(array $claims, array $taken = []): array
     {
         $ladders = array_map(self::ladder(...), $claims);
-        $names = self::award($ladders, self::deepen($ladders, $taken), $claims, $taken);
+        $names = self::award($ladders, self::deepen($ladders, $taken, self::pairs($claims)), $claims, $taken);
 
         /** @var array<string, list<string>> $asked */
         $asked = [];
@@ -156,11 +162,15 @@ final class ComponentNames
      * Climbing lands claims on new names, so this runs to a fixed point; a rung only ever rises and
      * every ladder is finite, so it terminates.
      *
+     * A class's sparse shape and its own ({@see pairs()}) climb together, so that a reader who knows one finds the
+     * other: `BillingInvoice` and `BillingInvoiceSparse`.
+     *
      * @param  array<string, list<string>>  $ladders
      * @param  list<string>  $taken
+     * @param  list<non-empty-list<string>>  $pairs
      * @return array<string, int>
      */
-    private static function deepen(array $ladders, array $taken = []): array
+    private static function deepen(array $ladders, array $taken, array $pairs): array
     {
         $rungs = array_map(static fn (): int => 0, $ladders);
 
@@ -200,10 +210,43 @@ final class ComponentNames
                 }
             }
 
+            foreach ($pairs as $pair) {
+                $deepest = max(array_map(static fn (string $name): int => $rungs[$name], $pair));
+                foreach ($pair as $name) {
+                    $rungs[$name] = min($deepest, count($ladders[$name]) - 1);
+                }
+            }
+
             if (! $climbed) {
                 return $rungs;
             }
         }
+    }
+
+    /**
+     * The claims of each class that is published in a sparse shape, that shape's and its own.
+     *
+     * @param  array<string, Claim>  $claims
+     * @return list<non-empty-list<string>>
+     */
+    private static function pairs(array $claims): array
+    {
+        $own = $sparse = [];
+        foreach ($claims as $name => $claim) {
+            [$of, $facet] = [...explode('#', $claim['identity'] ?? '', 2), ''];
+            if ($of !== '' && str_starts_with($facet, self::SPARSE)) {
+                $sparse[$of][] = (string) $name;
+            } elseif ($of !== '' && $facet === '') {
+                $own[$of][] = (string) $name;
+            }
+        }
+
+        $pairs = [];
+        foreach ($sparse as $of => $names) {
+            $pairs[] = [...$names, ...$own[$of] ?? []];
+        }
+
+        return $pairs;
     }
 
     /**
@@ -267,7 +310,8 @@ final class ComponentNames
      * SENDS, and calling it `Article` would leave the class's own shape to fight it for the name — one
      * of them losing to a suffix that says nothing. Empty when the name already says it, so a
      * `StoreWidgetRequest` never becomes `StoreWidgetRequestRequest`. A part of a faceted shape
-     * (`App\Foo#request/kind=a`) contributes none: its base already starts from the shape's {@see stem()}.
+     * (`App\Foo#request/kind=a`) contributes none: its base already starts from the shape's {@see stem()}. A sparse
+     * shape always says it is one, since the class has a shape of its own: `OrderSparse` has an `OrderSparseSparse`.
      */
     private static function facet(string $base, ?string $identity): string
     {
@@ -286,6 +330,9 @@ final class ComponentNames
         }
 
         $word = ucfirst(self::clean($facet));
+        if (str_starts_with($facet, self::SPARSE)) {
+            return $word;
+        }
 
         return $word === '' || str_ends_with(strtolower($base), strtolower($word)) ? '' : $word;
     }

@@ -419,6 +419,27 @@ final class ComponentRegistry
     }
 
     /**
+     * `$schema` with each reference to a component schema made to the one `$to` names, wherever a schema makes one: a
+     * property only called `default` holds a schema, and what an `example` states does not.
+     *
+     * @param  array<string, mixed>  $schema
+     * @param  callable(string): string  $to
+     * @return array<string, mixed>
+     */
+    public function withSchemaReferences(array $schema, callable $to): array
+    {
+        $names = [];
+        foreach (array_unique(ComponentNames::referenced($schema)) as $name) {
+            $named = $to($name);
+            if ($named !== $name) {
+                $names[$name] = $named;
+            }
+        }
+
+        return ComponentNames::rename($schema, $names);
+    }
+
+    /**
      * The name each schema is published under, where that differs from the provisional slot
      * registration handed it: slot → published name. Derived from what the claims say about
      * themselves, so it survives a build whose routes were discovered in another order — and, being
@@ -952,6 +973,9 @@ final class ComponentRegistry
      * rather than a restatement, so the sentence cannot drift from the character class it describes.
      */
     public const string LEGAL_NAME_HELP = ComponentNames::LEGAL_NAME_HELP;
+
+    /** {@see ComponentNames::SPARSE}, for an extension that publishes such a shape. */
+    public const string SPARSE = ComponentNames::SPARSE;
 
     /**
      * Whether a name is one a `$ref` could carry. The character class lives in
