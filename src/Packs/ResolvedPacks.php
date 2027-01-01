@@ -19,8 +19,9 @@ final readonly class ResolvedPacks
      * @param  array<string, ResolvedEntry>  $constraints  by rule name or class
      * @param  array<string, ResolvedEntry>  $errors  by exception class
      * @param  list<PackStatus>  $statuses
-     * @param  list<string>  $fingerprints  each pack's bytes and the version its `when` read
+     * @param  list<string>  $fingerprints  each pack's bytes and the version its `when` read, and each entry left out
      * @param  list<Diagnostic>  $diagnostics
+     * @param  array<string, ResolvedEntry>  $middleware  by class
      */
     public function __construct(
         public array $constraints = [],
@@ -28,5 +29,6 @@ final readonly class ResolvedPacks
         public array $statuses = [],
         public array $fingerprints = [],
         public array $diagnostics = [],
+        public array $middleware = [],
     ) {}
 }

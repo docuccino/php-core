@@ -20,6 +20,7 @@ final readonly class Pack
      * @param  array<string, PackEntry>  $constraints  by rule name or class
      * @param  array<string, PackEntry>  $errors  by exception class
      * @param  array<string, int>  $lines
+     * @param  array<string, PackEntry>  $middleware  by class
      */
     public function __construct(
         public string $name,
@@ -29,5 +30,6 @@ final readonly class Pack
         public array $constraints = [],
         public array $errors = [],
         public array $lines = [],
+        public array $middleware = [],
     ) {}
 }

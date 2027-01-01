@@ -11,7 +11,7 @@ use Docuccino\Core\Patch\PatchGuard;
  * Sentences producers add beneath whatever description wins, rather than contesting the description
  * itself. For a fact the build proved: it is true under any description an author writes, so a higher
  * layer's prose must not erase it, and it must not displace that prose either. Joined after the winning
- * description in the order declared, with {@see DescriptionAppender}'s separator.
+ * description in the order declared and each once, with {@see DescriptionAppender}'s separator.
  *
  * @internal Held by the drafts that publish a description; producers declare through those drafts.
  */
@@ -35,15 +35,14 @@ final class DescriptionNotes
      */
     public function joinedTo(?string $description, ?Contribution $writer = null): ?string
     {
+        $said = [];
         foreach ($this->notes as [$note, $by, $inOwnDescription]) {
-            if ($inOwnDescription && $writer?->recordKey() === $by->recordKey()) {
-                continue;
+            if (! $inOwnDescription || $writer?->recordKey() !== $by->recordKey()) {
+                $said[] = $note;
             }
-
-            $description = DescriptionAppender::joined($description, $note);
         }
 
-        return $description;
+        return array_reduce(array_unique($said), DescriptionAppender::joined(...), $description);
     }
 
     /**

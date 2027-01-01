@@ -32,7 +32,7 @@ final class PackReader
     public const int MAX_BYTES = 262_144;
 
     /** Parts of the format this version does not read yet. */
-    private const array NOT_YET = ['types', 'middleware'];
+    private const array NOT_YET = ['types'];
 
     /** Each lower limit with the upper one it may not pass. */
     public const array LIMITS = ['minLength' => 'maxLength', 'minItems' => 'maxItems', 'minimum' => 'maximum'];
@@ -135,6 +135,11 @@ final class PackReader
             $this->once(['errors', $key], strtolower(ltrim($key, '\\')), $seen);
             $this->patterns(['errors', $key, 'schema'], self::entry($entry)->schema ?? null);
         }
+
+        $seen = [];
+        foreach (array_keys(self::members($known->middleware ?? null)) as $key) {
+            $this->once(['middleware', $key], strtolower(ltrim($key, '\\')), $seen);
+        }
     }
 
     /** @param array<string, true> $seen */
@@ -227,6 +232,7 @@ final class PackReader
                 $this->problems[] = ['pointer' => $pointer.self::pointer($name), 'message' => match ($pointer) {
                     '/constraints' => 'this names no rule; write a class with its namespace, such as App\Rules\Iban, or the lower-case name a rule string starts with',
                     '/errors' => 'this is no class name; write the exception with its namespace, such as App\Exceptions\QuotaExceeded',
+                    '/middleware' => 'this is no class name; write the middleware with its namespace, such as App\Http\Middleware\EnsureRole, not by its alias',
                     default => 'packs have no such key here',
                 }];
             }
@@ -238,6 +244,14 @@ final class PackReader
             $pointer === '/pack' => 'this version reads format 1, written pack: 1',
             $pointer === '/name' => 'write lower-case letters, digits and hyphens, such as acme-iban',
             $pointer === '/when/package' => 'write a package as composer names it, such as acme/iban',
+            $segments[0] === 'middleware' && end($segments) === '$arg' => 'give the position of the argument, counted from 0',
+            $segments[0] === 'middleware' && (($segments[3] ?? null) === 'values' && isset($segments[4]) || end($segments) === 'realm') && $finding->keyword !== 'not' => 'write one line of text, at most 200 characters, with no space around it',
+            $segments[0] === 'middleware' && end($segments) === 'values' => 'write $args for every argument, { $arg: 0 } for one of them, or a list of values',
+            $segments[0] === 'middleware' && end($segments) === 'match' && $finding->keyword === 'const' => 'write any; the document can ask for all only of a tokenAbility',
+            $segments[0] === 'middleware' && end($segments) === 'grant' => 'write permission, role, roleOrPermission or tokenAbility',
+            $segments[0] === 'middleware' && count($segments) === 2 && $finding->keyword === 'required' => 'say what it requires, or the error it answers with as denied',
+            $segments[0] === 'middleware' && in_array(end($segments), ['denied', 'guest'], true) => 'write a status from 400 to 599, or an exception by its class name with its namespace',
+            $segments[0] === 'middleware' && $finding->keyword === 'not' => 'a tokenAbility has no realm; remove it',
             end($segments) === '$arg' && $isClass => 'for a class, name a constructor parameter, such as max',
             end($segments) === '$arg' => 'for a rule string, give the position of the parameter, counted from 0',
             $segments[0] === 'constraints' && ! $isClass && end($segments) === 'enum' && $finding->keyword === 'type' => 'write the values out as a list; a rule string gives one value at a position, never a list',
@@ -258,7 +272,7 @@ final class PackReader
      */
     private static function pack(stdClass $graph, PackFile $file, string $digest, array $lines): Pack
     {
-        /** @var array{name: string, when?: array{package: string, from?: string, below?: string}, constraints?: array<string, PackEntry>, errors?: array<string, PackEntry>} $data */
+        /** @var array{name: string, when?: array{package: string, from?: string, below?: string}, constraints?: array<string, PackEntry>, errors?: array<string, PackEntry>, middleware?: array<string, PackEntry>} $data */
         $data = self::plain($graph);
         $when = $data['when'] ?? null;
 
@@ -270,6 +284,7 @@ final class PackReader
             self::named($data['constraints'] ?? []),
             self::named($data['errors'] ?? []),
             $lines,
+            self::named($data['middleware'] ?? []),
         );
     }
 
@@ -307,7 +322,7 @@ final class PackReader
      */
     private static function lines(string $bytes, Syntax $syntax, stdClass $graph, array $wanted): array
     {
-        foreach (['constraints', 'errors'] as $slot) {
+        foreach (['constraints', 'errors', 'middleware'] as $slot) {
             foreach (array_map(self::entry(...), self::members($graph->{$slot} ?? null)) as $key => $entry) {
                 $key = (string) $key;
                 $wanted[] = self::pointer($slot, $key);

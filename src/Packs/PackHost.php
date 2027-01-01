@@ -18,8 +18,8 @@ interface PackHost
     /** Whether the framework itself defines this rule, so no pack may restate it. */
     public function definesRule(string $rule): bool;
 
-    /** Whether the framework or the language defines this exception, which only the project may describe. */
-    public function definesError(string $class): bool;
+    /** Whether the project, the framework or the language declares this class, or an integration speaks for it, so that this pack of a package's may not. */
+    public function reserves(string $class, PackFile $pack): bool;
 
     /** Whether a class of exactly this name can be loaded: one declared in another case is another name. */
     public function definesClass(string $class): bool;

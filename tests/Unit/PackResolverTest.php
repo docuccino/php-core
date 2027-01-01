@@ -31,7 +31,7 @@ beforeEach(function (): void {
             return $rule === 'string';
         }
 
-        public function definesError(string $class): bool
+        public function reserves(string $class, PackFile $pack): bool
         {
             return $class === 'Exception';
         }

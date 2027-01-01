@@ -115,6 +115,26 @@ it('publishes the notes alone, in the order declared, when nothing writes a desc
         ]);
 })->with('drafts that carry description notes');
 
+it('keeps every paragraph of a description and of a note, in order', function (Closure $draft): void {
+    /** @var OperationDraft|ParameterDraft $draft */
+    $draft = $draft();
+    $draft->setDescription("Example:\n\none\n\nExample:\n\ntwo", Contribution::attribute());
+    $draft->declareDescriptionNote("Note:\n\na\n\nNote:\n\nb", Contribution::integration('one'));
+    $draft->declareDescriptionNote("Note:\n\nc", Contribution::integration('two'));
+
+    expect($draft->freeze()->description)->toBe("Example:\n\none\n\nExample:\n\ntwo\n\nNote:\n\na\n\nNote:\n\nb\n\nNote:\n\nc");
+})->with('drafts that carry description notes');
+
+it('says a note once, whoever declares it', function (Closure $draft): void {
+    /** @var OperationDraft|ParameterDraft $draft */
+    $draft = $draft();
+    $draft->declareDescriptionNote('Requires role: a', Contribution::integration('permission'));
+    $draft->declareDescriptionNote('Requires role: b', Contribution::integration('packs'));
+    $draft->declareDescriptionNote('Requires role: a', Contribution::integration('packs'));
+
+    expect($draft->freeze()->description)->toBe("Requires role: a\n\nRequires role: b");
+})->with('drafts that carry description notes');
+
 it('names a note and the requirement it shares a record with in one provenance record', function (): void {
     // One producer that both required the segment and wrote its note is one record naming both fields,
     // which is what the same producer writing both as contested fields published.

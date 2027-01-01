@@ -41,26 +41,33 @@ final readonly class PackResolver
             }
         }
 
-        [$constraints, $contested] = self::settle($applied, 'constraints');
-        [$errors, $contestedErrors] = self::settle($applied, 'errors');
-        $diagnostics = [...$diagnostics, ...$contested, ...$contestedErrors];
+        $slots = [];
+        foreach (['constraints', 'errors', 'middleware'] as $slot) {
+            [$slots[$slot], $contested] = self::settle($applied, $slot);
+            $diagnostics = [...$diagnostics, ...$contested];
+        }
+        foreach ($slots as $slot => $claims) {
+            foreach ($claims as $key => [$pack, $entry]) {
+                $problem = match ($slot) {
+                    'constraints' => $this->constraintProblem($pack, (string) $key, $entry),
+                    'errors' => $this->reserved($pack, $slot, $key, 'exception') ?? $this->errorProblem($pack, $key),
+                    'middleware' => $this->reserved($pack, $slot, $key, 'middleware') ?? $this->middlewareProblem($pack, $key, $entry),
+                };
+                if ($problem === null) {
+                    continue;
+                }
 
-        foreach ($constraints as $key => [$pack, $entry]) {
-            $problem = $this->constraintProblem($pack, (string) $key, $entry);
-            if ($problem !== null) {
-                unset($constraints[$key]);
-                $diagnostics[] = $problem;
+                unset($slots[$slot][$key]);
+                // The class decides this and not the pack, so a cached build has to hear of a change in it.
+                $fingerprints[] = $problem->code.' '.$slot.' '.$key;
+                // A package's pack may well name a class of a package that is not here.
+                if ($problem->code !== 'pack.class-missing' || $pack->file->origin === PackOrigin::Project) {
+                    $diagnostics[] = $problem;
+                }
             }
         }
-        foreach ($errors as $key => [$pack]) {
-            $problem = $this->errorProblem($pack, $key);
-            if ($problem !== null) {
-                unset($errors[$key]);
-                $diagnostics[] = $problem;
-            }
-        }
 
-        return new ResolvedPacks(self::entries($constraints), self::entries($errors), $statuses, $fingerprints, $diagnostics);
+        return new ResolvedPacks(self::entries($slots['constraints']), self::entries($slots['errors']), $statuses, $fingerprints, $diagnostics, self::entries($slots['middleware']));
     }
 
     /**
@@ -78,6 +85,11 @@ final readonly class PackResolver
 
         if (! PackReader::namesClass($key)) {
             return null;
+        }
+
+        $reserved = $this->reserved($pack, 'constraints', $key, 'rule');
+        if ($reserved !== null) {
+            return $reserved;
         }
 
         if (! $this->host->definesClass($key)) {
@@ -106,15 +118,16 @@ final readonly class PackResolver
         return null;
     }
 
+    /** An installed package may say what a package's classes do, never what the application's own do, or the framework's. */
+    private function reserved(Pack $pack, string $slot, string $key, string $what): ?Diagnostic
+    {
+        return $pack->file->origin === PackOrigin::Project || ! $this->host->reserves($key, $pack->file) ? null : self::about($pack, [$slot, $key], Severity::Warning, 'pack.reserved',
+            sprintf('Pack "%s" describes the %s %s, which belongs to your application, Docuccino, the framework or PHP, so that entry is not used. Only the application\'s own pack can describe one of those.', $pack->name, $what, $key),
+            'Remove the entry from the package. If your application does answer this way, describe it in a pack of your own.');
+    }
+
     private function errorProblem(Pack $pack, string $key): ?Diagnostic
     {
-        // An installed package may say what its own errors are, never what the application's others are.
-        if ($pack->file->origin !== PackOrigin::Project && $this->host->definesError($key)) {
-            return self::about($pack, ['errors', $key], Severity::Warning, 'pack.reserved',
-                sprintf('Pack "%s" describes the exception %s, which the framework or PHP defines, so that entry is not used. Only the application\'s own pack can describe one of those.', $pack->name, $key),
-                'Remove the entry from the package. If your application does answer this way, describe it in a pack of your own.');
-        }
-
         if (! $this->host->definesClass($key)) {
             return self::missing($pack, 'errors', $key);
         }
@@ -124,14 +137,38 @@ final readonly class PackResolver
         return $unusable === null ? null : self::unusable($pack, 'errors', $key, $unusable);
     }
 
-    /**
-     * A class nothing defines by that name. A package's pack may well name one of a package that is not here,
-     * so it is said only of the project's own.
-     */
-    private static function missing(Pack $pack, string $slot, string $key): ?Diagnostic
+    /** @param array<string, mixed> $entry */
+    private function middlewareProblem(Pack $pack, string $key, array $entry): ?Diagnostic
     {
-        return $pack->file->origin !== PackOrigin::Project ? null : self::about($pack, [$slot, $key], Severity::Warning, 'pack.class-missing',
-            sprintf('Pack %s describes %s, and no class is called that, so that entry does nothing.', $pack->file->label, $key),
+        if (! $this->host->definesClass($key)) {
+            return self::missing($pack, 'middleware', $key);
+        }
+
+        foreach (['denied', 'guest'] as $caller) {
+            $class = $entry[$caller] ?? null;
+            if (! is_string($class)) {
+                continue;
+            }
+
+            $class = ltrim($class, '\\');
+            if (! $this->host->definesClass($class)) {
+                return self::missing($pack, 'middleware', $key, $caller, $class);
+            }
+
+            $unusable = $this->host->unusableError($class);
+            if ($unusable !== null) {
+                return self::unusable($pack, 'middleware', $key, sprintf('%s is %s, and %s', $caller, $class, $unusable));
+            }
+        }
+
+        return null;
+    }
+
+    /** A class nothing defines by that name. */
+    private static function missing(Pack $pack, string $slot, string $key, ?string $member = null, ?string $class = null): Diagnostic
+    {
+        return self::about($pack, [$slot, $key, ...($member === null ? [] : [$member])], Severity::Warning, 'pack.class-missing',
+            sprintf('Pack %s describes %s, and no class is called %s, so that entry does nothing.', $pack->file->label, $key, $class ?? 'that'),
             'Spell the class as it is declared, with its namespace and its capitals.');
     }
 
@@ -225,7 +262,7 @@ final readonly class PackResolver
 
     /**
      * @param  list<Pack>  $packs
-     * @param  'constraints'|'errors'  $slot
+     * @param  'constraints'|'errors'|'middleware'  $slot
      * @return array{0: array<string, array{Pack, array<string, mixed>}>, 1: list<Diagnostic>}
      */
     private static function settle(array $packs, string $slot): array
@@ -233,7 +270,7 @@ final readonly class PackResolver
         /** @var array<string, non-empty-array<int, non-empty-list<array{Pack, string, array<string, mixed>}>>> $claims */
         $claims = [];
         foreach ($packs as $pack) {
-            foreach ($slot === 'constraints' ? $pack->constraints : $pack->errors as $key => $entry) {
+            foreach ($pack->{$slot} as $key => $entry) {
                 // PHP reads a class name in any case, so two spellings of one are one claim.
                 $claims[strtolower((string) $key)][$pack->file->origin->value][] = [$pack, (string) $key, $entry];
             }

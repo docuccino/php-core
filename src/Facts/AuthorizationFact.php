@@ -73,8 +73,9 @@ final readonly class AuthorizationFact implements Fact
         $operation->set('x-permissions', $permissions === [] ? null : $permissions, $this->by);
         $operation->set('x-abilities', $abilities === [] ? null : $abilities, $this->by);
 
-        if ($this->note !== null) {
-            $operation->declareDescriptionNote($this->note, $this->by);
+        // Each requirement a note of its own: another producer may state one of them too.
+        foreach ($this->note === null ? [] : explode("\n\n", $this->note) as $sentence) {
+            $operation->declareDescriptionNote($sentence, $this->by);
         }
     }
 
@@ -86,8 +87,18 @@ final readonly class AuthorizationFact implements Fact
      */
     public static function requirementsOf(OperationDraft $operation): array
     {
+        return self::requirementsIn($operation->resolvedField('x-permissions'), $operation->resolvedField('x-abilities'));
+    }
+
+    /**
+     * The same of the two members themselves.
+     *
+     * @return list<mixed>
+     */
+    public static function requirementsIn(mixed $permissions, mixed $abilities): array
+    {
         $requires = [];
-        foreach (array_values((array) $operation->resolvedField('x-permissions')) as $found) {
+        foreach (array_values((array) $permissions) as $found) {
             $requires[] = ! is_array($found) ? $found : [
                 'grant' => array_search($found['type'] ?? null, self::TYPES, true),
                 'match' => 'any',
@@ -95,7 +106,7 @@ final readonly class AuthorizationFact implements Fact
                 ...(array_key_exists('guard', $found) ? ['realm' => $found['guard']] : []),
             ];
         }
-        foreach (array_values((array) $operation->resolvedField('x-abilities')) as $found) {
+        foreach (array_values((array) $abilities) as $found) {
             $requires[] = ! is_array($found) ? $found : [
                 'grant' => 'tokenAbility',
                 ...array_diff_key($found, ['abilities' => true]),

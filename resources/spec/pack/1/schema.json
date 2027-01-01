@@ -44,6 +44,15 @@
         "^\\\\?([A-Za-z_]|[^\\x00-\\x7F])([0-9A-Za-z_]|[^\\x00-\\x7F])*(\\\\([A-Za-z_]|[^\\x00-\\x7F])([0-9A-Za-z_]|[^\\x00-\\x7F])*)*$": { "$ref": "#/$defs/error" }
       },
       "additionalProperties": false
+    },
+    "middleware": {
+      "description": "What stands before an action, by class name, and what it asks of a caller. A subclass is answered by its nearest parent here.",
+      "type": "object",
+      "minProperties": 1,
+      "patternProperties": {
+        "^\\\\?([A-Za-z_]|[^\\x00-\\x7F])([0-9A-Za-z_]|[^\\x00-\\x7F])*(\\\\([A-Za-z_]|[^\\x00-\\x7F])([0-9A-Za-z_]|[^\\x00-\\x7F])*)*$": { "$ref": "#/$defs/middleware" }
+      },
+      "additionalProperties": false
     }
   },
   "$defs": {
@@ -94,7 +103,62 @@
         "schema": { "$ref": "#/$defs/body" }
       }
     },
+    "middleware": {
+      "type": "object",
+      "if": { "not": { "required": ["requires"] } },
+      "then": { "required": ["denied"] },
+      "additionalProperties": false,
+      "dependentRequired": { "guest": ["denied"] },
+      "properties": {
+        "requires": { "$ref": "#/$defs/requirement" },
+        "denied": { "description": "What a caller without what it requires is answered with, and a guest too unless guest says otherwise.", "$ref": "#/$defs/refusal" },
+        "guest": { "description": "What a caller with no credentials is answered with.", "$ref": "#/$defs/refusal" }
+      }
+    },
+    "requirement": {
+      "description": "What the caller has to hold. Only a token's abilities can all be asked for, and only the rest can name a realm.",
+      "type": "object",
+      "required": ["grant", "match", "values"],
+      "additionalProperties": false,
+      "properties": {
+        "grant": { "enum": ["permission", "role", "roleOrPermission", "tokenAbility"] },
+        "match": { "description": "Whether any one of the values will do, or all are needed.", "enum": ["any", "all"] },
+        "values": {
+          "description": "$args for one value from each argument, or one argument by position from 0, split into values where split says by what, or the values themselves.",
+          "if": { "type": "string" },
+          "then": { "const": "$args" },
+          "else": {
+            "if": { "type": "array" },
+            "then": { "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/line" } },
+            "else": {
+              "type": "object",
+              "required": ["$arg"],
+              "additionalProperties": false,
+              "properties": { "$arg": { "$ref": "#/$defs/position" }, "split": { "type": "string", "minLength": 1, "maxLength": 1, "pattern": "^[^,\\s]$" } }
+            }
+          }
+        },
+        "realm": {
+          "description": "The set of accounts it asks, such as a guard: its name, or the argument that gives it. Left out of the document where the argument is.",
+          "if": { "type": "object" },
+          "then": { "required": ["$arg"], "additionalProperties": false, "properties": { "$arg": { "$ref": "#/$defs/position" } } },
+          "else": { "$ref": "#/$defs/line" }
+        }
+      },
+      "if": { "properties": { "grant": { "const": "tokenAbility" } } },
+      "then": { "not": { "required": ["realm"] } },
+      "else": { "properties": { "match": { "const": "any" } } }
+    },
+    "refusal": {
+      "description": "A status, or an error by class name.",
+      "if": { "type": "string" },
+      "then": { "$ref": "#/$defs/className" },
+      "else": { "type": "integer", "minimum": 400, "maximum": 599 }
+    },
+    "position": { "type": "integer", "minimum": 0 },
+    "className": { "type": "string", "pattern": "^\\\\?([A-Za-z_]|[^\\x00-\\x7F])([0-9A-Za-z_]|[^\\x00-\\x7F])*(\\\\([A-Za-z_]|[^\\x00-\\x7F])([0-9A-Za-z_]|[^\\x00-\\x7F])*)*$" },
     "version": { "type": "string", "pattern": "^[0-9]{1,9}(\\.[0-9]{1,9}){0,3}$" },
+    "line": { "description": "One line of text that shows as it is written.", "type": "string", "maxLength": 200, "pattern": "^[^\\s\\x00-\\x1F\\x7F-\\x9F\u061C\u200E\u200F\u2028-\u202E\u2066-\u2069]([^\\x00-\\x1F\\x7F-\\x9F\u061C\u200E\u200F\u2028-\u202E\u2066-\u2069]*[^\\s\\x00-\\x1F\\x7F-\\x9F\u061C\u200E\u200F\u2028-\u202E\u2066-\u2069])?$" },
     "prose": { "type": "string", "minLength": 1, "maxLength": 2000 },
     "pattern": {
       "description": "A regular expression, published as written. It has to be valid ECMA-262 with the u flag, without back references, look-behinds, \\u escapes or properties other than the short general categories, such as \\p{L}, which validators read apart.",
