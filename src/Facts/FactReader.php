@@ -19,6 +19,9 @@ final class FactReader
     /** What a fact of any kind may carry. */
     public const array MEMBERS = ['fact', 'affects', 'producer', 'layer', 'specificity', 'confidence', 'source'];
 
+    /** What an adapter saw and could not translate (docs/design/multi-language.md §6). */
+    private const string NATIVE = 'native';
+
     /** The parts a fact can affect that say nothing of who may call the operation. The operation as a whole is not one. */
     private const string OTHER_PARTS = '/\A(path|query|header|cookie|body|response(:([1-5](XX|\d\d)|default))?)\z/';
 
@@ -28,10 +31,11 @@ final class FactReader
     public static function read(mixed $value, string $at, ValueReader $reader): ?Fact
     {
         $fact = $reader->object($value, $at);
-        $kind = $fact === null ? null : $reader->text($fact, 'fact', $at);
-        if ($fact === null || $kind === null) {
+        if ($fact === null) {
             return null;
         }
+        ValueReader::required($fact, ['fact', 'affects', 'producer', 'layer'], $at);
+        $kind = $reader->text($fact, 'fact', $at);
 
         return match ($kind) {
             ParameterFact::KIND => ParameterFactReader::read($fact, $at, $reader),
@@ -42,7 +46,9 @@ final class FactReader
             ResponseFact::KIND, ResponseFact::ERROR => ResponseFactReader::read($fact, $at, $reader),
             ResponseExamplesFact::KIND => ResponseFactReader::examples($fact, $at, $reader),
             SettledStatusFact::KIND => ResponseFactReader::settled($fact, $at, $reader),
-            default => self::unread($kind, $at, $reader),
+            OpenApiFact::KIND => OpenApiFactReader::read($fact, $at, $reader),
+            self::NATIVE => self::unread($at, $reader),
+            default => throw new UnreadableBundleException($at, $kind === null ? 'does not say what kind of fact it is' : "is a `{$kind}` fact, which this version of Docuccino does not know", UnreadableBundleException::UPDATE),
         };
     }
 
@@ -64,7 +70,7 @@ final class FactReader
             OperationFact::KIND, SecurityFact::KIND, AuthorizationFact::KIND => true,
             BodyFact::KIND, ParameterFact::KIND => $affects === 'operation' || $affects === 'security',
             // It writes where its target says, whatever it says it affects.
-            'openapi' => ! $another || ! is_string($fact['target'] ?? null) || preg_match(self::OTHER_TARGETS, $fact['target']) !== 1,
+            OpenApiFact::KIND => ! $another || ! is_string($fact['target'] ?? null) || preg_match(self::OTHER_TARGETS, $fact['target']) !== 1,
             default => ! $another,
         };
     }
@@ -98,12 +104,12 @@ final class FactReader
      */
     public static function renamedIn(array $fact, array $schemas, array $responses, array $securitySchemes): array
     {
-        return ResponseFact::renamedIn(FactType::renamedIn(SecurityFact::renamedIn($fact, $securitySchemes), $schemas), $schemas, $responses);
+        return OpenApiFact::renamedIn(ResponseFact::renamedIn(FactType::renamedIn(SecurityFact::renamedIn($fact, $securitySchemes), $schemas), $schemas, $responses), $schemas, $responses, $securitySchemes);
     }
 
-    private static function unread(string $kind, string $at, ValueReader $reader): null
+    private static function unread(string $at, ValueReader $reader): null
     {
-        $reader->report($at, "is a `{$kind}` fact, which is not read");
+        $reader->report($at, 'is something the adapter could not translate, and nothing here can either');
 
         return null;
     }

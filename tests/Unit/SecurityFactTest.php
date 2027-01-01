@@ -72,7 +72,7 @@ it('refuses what an operation asks for in words the facts do not have', function
     $operation->set($field, $value, $by);
     $reader = new ValueReader;
 
-    expect(AuthorizationFactReader::requirements(AuthorizationFact::requirementsOf($operation), 'said', $reader))->toBeNull()
+    expect(AuthorizationFactReader::requirements(AuthorizationFact::requirementsOf($operation->guard()->resolved()), 'said', $reader))->toBeNull()
         ->and($reader->problems())->not->toBe([]);
 })->with([
     'a permission of a type nobody defined' => ['x-permissions', [['type' => 'team', 'values' => ['a']]]],

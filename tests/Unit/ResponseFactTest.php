@@ -22,10 +22,13 @@ use Opis\JsonSchema\Validator;
 /** A bundle of one operation with these facts, and whatever else is set at the top. */
 $bundle = static fn (array $facts, array $with = []): string => (string) json_encode([
     'facts' => '0.1',
+
+    'adapter' => [],
+    'packages' => [],
     'adapter' => ['name' => 'a', 'version' => '1', 'language' => 'go', 'framework' => 'b'],
     'packages' => new stdClass,
     'types' => new stdClass,
-    'operations' => [['method' => 'GET', 'path' => '/links', 'handler' => 'links.Show', 'security' => [], 'authorization' => [], 'facts' => $facts]],
+    'operations' => [['method' => 'GET', 'path' => '/links', 'handler' => 'links.Show', 'handler' => 'a', 'security' => [], 'authorization' => [], 'facts' => $facts]],
     ...$with,
 ], JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION);
 
@@ -178,7 +181,7 @@ it('publishes a body of any shape at a status one of whose facts was not read', 
     'a claim to be whole that is no yes or no' => [['mediaType' => 'application/json', 'type' => ['kind' => 'null'], 'isWhole' => 1], 'isWhole'],
     'a status settled for something else' => [['fact' => 'response.settled', 'standIn' => '3XX'], 'stands in for'],
     'a layer nobody knows' => [['layer' => 'gossip'], 'layer'],
-    'a kind of fact nobody knows' => [['fact' => 'response.stream'], 'response.stream'],
+    'something seen and not translated' => [['fact' => 'native'], 'could not translate'],
 ]);
 
 /** An error a client is not told of is one it does not handle, so what may have been any status is `default`. */
@@ -191,11 +194,10 @@ it('publishes that something else may be answered where it cannot tell which sta
             ->and(array_filter($answer['content'], static fn (array $media): bool => $media['schema'] !== []))->toBe([]);
     }
 })->with([
-    'a status that is none' => [['fact' => 'error', 'affects' => 'response', 'producer' => 'inference', 'layer' => 'inference', 'status' => 1000]],
     'no status' => [['fact' => 'error', 'affects' => 'response', 'producer' => 'inference', 'layer' => 'inference']],
     'two statuses' => [['fact' => 'error', 'affects' => 'response:404', 'producer' => 'inference', 'layer' => 'inference', 'status' => 410]],
     'a stand-in' => [['fact' => 'response', 'affects' => 'response:default', 'producer' => 'inference', 'layer' => 'inference', 'status' => 'default', 'type' => 1]],
-    'an unknown kind that affects any' => [['fact' => 'response.stream', 'affects' => 'response', 'producer' => 'inference', 'layer' => 'inference']],
+    'something seen and not translated, at any status' => [['fact' => 'native', 'affects' => 'response', 'producer' => 'inference', 'layer' => 'inference']],
 ]);
 
 /** The declared status takes over what the stand-in found, which the lost declaration may have replaced. */

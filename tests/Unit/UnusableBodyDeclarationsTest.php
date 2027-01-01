@@ -5,18 +5,19 @@ declare(strict_types=1);
 use Docuccino\Attributes\BodyParameter;
 use Docuccino\Core\Diagnostics\Diagnostic;
 use Docuccino\Core\Diagnostics\Severity;
+use Docuccino\Core\Document\Operation;
 use Docuccino\Core\Extensions\BuiltIn\DefaultTypeMappers;
 use Docuccino\Core\Extensions\Context\AttributeSet;
+use Docuccino\Core\Extensions\Context\BuildFindings;
 use Docuccino\Core\Extensions\Context\DocumentConfig;
-use Docuccino\Core\Extensions\Context\DocumentContext;
 use Docuccino\Core\Extensions\Context\RouteContext;
 use Docuccino\Core\Extensions\Context\RouteDescriptor;
-use Docuccino\Core\Extensions\Document\UirDocumentDraft;
 use Docuccino\Core\Extensions\ResolvedExtensions;
 use Docuccino\Core\Extensions\Schema\SchemaClassAttributes;
 use Docuccino\Core\Extensions\Schema\UnusableBodyDeclarations;
 use Docuccino\Core\Inference\ActionRef;
 use Docuccino\Core\Inference\NullTypeEngine;
+use Docuccino\Core\Pipeline\OperationFragment;
 use Docuccino\Core\Tests\Fixtures\HonouredDeclarationsNode;
 use Docuccino\Core\Tests\Fixtures\MisreadDeclarationsNode;
 
@@ -38,23 +39,16 @@ function unusableObservation(string $method, string $action = 'App\\Things'): Ro
     );
 }
 
-/** Drain a route's notes into a collector the way the pipeline does — the one path into the aggregate. */
-function unusableCollect(UnusableBodyDeclarations $log, RouteContext ...$contexts): void
+/** What was noted on each route, as its fragment carries it. */
+function unusableFindings(RouteContext ...$contexts): BuildFindings
 {
-    foreach ($contexts as $context) {
-        foreach ($context->notes()->all()[UnusableBodyDeclarations::CHANNEL] ?? [] as $key => $values) {
-            $log->collect($key, $values);
-        }
-    }
+    return new BuildFindings(new DocumentConfig('default', []), array_map(static fn (RouteContext $context): OperationFragment => new OperationFragment('/api/things', 'get', Operation::fromArray([]), 'GET /api/things', notes: $context->notes()->all()), array_values($contexts)));
 }
 
 /** @return list<Diagnostic> */
-function unusableReport(UnusableBodyDeclarations $log): array
+function unusableReport(RouteContext ...$contexts): array
 {
-    $context = new DocumentContext(new DocumentConfig('default', []), 'doc');
-    $log->transform(new UirDocumentDraft([]), $context);
-
-    return $context->diagnostics->sorted();
+    return (new UnusableBodyDeclarations)->report(unusableFindings(...$contexts));
 }
 
 it('records nothing for a type that declares no #[BodyParameter]', function (): void {
@@ -69,10 +63,9 @@ it('reports a type observed unusable and never used', function (): void {
     $read = unusableObservation('GET');
     UnusableBodyDeclarations::observe($read, HonouredDeclarationsNode::class, false);
 
-    $log = new UnusableBodyDeclarations;
-    unusableCollect($log, $read);
+    $built = [$read];
 
-    $reported = unusableReport($log);
+    $reported = unusableReport(...$built);
 
     expect($reported)->toHaveCount(1)
         ->and($reported[0]->code)->toBe('attribute.schema-class-unusable')
@@ -97,21 +90,19 @@ it('says nothing about a type bound to a read route AND a write route', function
     UnusableBodyDeclarations::observe($read, HonouredDeclarationsNode::class, false);
     UnusableBodyDeclarations::observe($write, HonouredDeclarationsNode::class, true);
 
-    $log = new UnusableBodyDeclarations;
-    unusableCollect($log, $read, $write);
+    $built = [$read, $write];
 
-    expect($log->unusable())->toBe([])
-        ->and(unusableReport($log))->toBe([]);
+    expect(UnusableBodyDeclarations::unusable(unusableFindings(...$built)))->toBe([])
+        ->and(unusableReport(...$built))->toBe([]);
 });
 
 it('says nothing about a type only ever used as a body', function (): void {
     $write = unusableObservation('POST');
     UnusableBodyDeclarations::observe($write, HonouredDeclarationsNode::class, true);
 
-    $log = new UnusableBodyDeclarations;
-    unusableCollect($log, $write);
+    $built = [$write];
 
-    expect(unusableReport($log))->toBe([]);
+    expect(unusableReport(...$built))->toBe([]);
 });
 
 /**
@@ -125,39 +116,16 @@ it('reaches the same verdict whichever route was built first', function (bool $r
     UnusableBodyDeclarations::observe($read, HonouredDeclarationsNode::class, false);
     UnusableBodyDeclarations::observe($write, HonouredDeclarationsNode::class, true);
 
-    $log = new UnusableBodyDeclarations;
-    unusableCollect($log, ...($readFirst ? [$read, $write] : [$write, $read]));
+    $built = $readFirst ? [$read, $write] : [$write, $read];
 
-    expect($log->unusable())->toBe([]);
+    expect(UnusableBodyDeclarations::unusable(unusableFindings(...$built)))->toBe([]);
 })->with(['read route first' => [true], 'write route first' => [false]]);
 
-/**
- * And the ORDER it reports in is the classes', not the routes'. Collected back-to-front, so a reporter
- * that published its aggregate as built would fail here.
- */
-it('reports in class-name order however the routes were met', function (): void {
-    $log = new UnusableBodyDeclarations;
-    $log->collect('App\\Zulu', [UnusableBodyDeclarations::UNUSABLE]);
-    $log->collect('App\\Alpha', [UnusableBodyDeclarations::UNUSABLE]);
+/** And the ORDER it reports in is the classes', not the routes'. */
+it('reports each class once, in order of name, however the routes were met', function (): void {
+    $noted = static fn (string $class): OperationFragment => new OperationFragment('/a', 'get', Operation::fromArray([]), 'GET /a', notes: [UnusableBodyDeclarations::CHANNEL => [$class => [UnusableBodyDeclarations::UNUSABLE]]]);
 
-    expect($log->unusable())->toBe(['App\\Alpha', 'App\\Zulu']);
-});
-
-it('forgets one document’s observations before the next', function (): void {
-    $log = new UnusableBodyDeclarations;
-    $log->collect(HonouredDeclarationsNode::class, [UnusableBodyDeclarations::UNUSABLE]);
-    $log->forget();
-
-    expect($log->unusable())->toBe([])
-        ->and($log->channel())->toBe(UnusableBodyDeclarations::CHANNEL);
-});
-
-it('folds repeats across routes rather than reporting one per route', function (): void {
-    $log = new UnusableBodyDeclarations;
-    $log->collect(HonouredDeclarationsNode::class, [UnusableBodyDeclarations::UNUSABLE]);
-    $log->collect(HonouredDeclarationsNode::class, [UnusableBodyDeclarations::UNUSABLE]);
-
-    expect(unusableReport($log))->toHaveCount(1);
+    expect(UnusableBodyDeclarations::unusable(new BuildFindings(new DocumentConfig('default', []), [$noted('App\\Zulu'), $noted('App\\Alpha'), $noted('App\\Zulu')])))->toBe(['App\\Alpha', 'App\\Zulu']);
 });
 
 /**

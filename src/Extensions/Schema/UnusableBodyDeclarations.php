@@ -7,14 +7,10 @@ namespace Docuccino\Core\Extensions\Schema;
 use Docuccino\Attributes\BodyParameter;
 use Docuccino\Core\Diagnostics\Diagnostic;
 use Docuccino\Core\Diagnostics\Severity;
-use Docuccino\Core\Extensions\Context\DocumentContext;
+use Docuccino\Core\Extensions\Context\BuildFindings;
 use Docuccino\Core\Extensions\Context\RouteContext;
 use Docuccino\Core\Extensions\Context\RouteNotes;
-use Docuccino\Core\Extensions\Contracts\DocumentTransformer;
-use Docuccino\Core\Extensions\Contracts\RouteNoteCollector;
-use Docuccino\Core\Extensions\Document\UirDocumentDraft;
-use Docuccino\Core\Extensions\Ordering\ExtensionOrder;
-use Docuccino\Core\Extensions\Ordering\Priorities;
+use Docuccino\Core\Extensions\Contracts\BuildReporter;
 use Docuccino\Core\Extensions\Validation\RecoveredRequest;
 use Docuccino\Core\Provenance\ClassNames;
 use Docuccino\Core\Support\Fqcn;
@@ -40,12 +36,8 @@ use Docuccino\Core\Support\Fqcn;
  * while another changed would replay a stale answer. Each route records only what it saw
  * ({@see observe()}); the reconciliation below is a pure function of the fragment set, so a warm build
  * reconstructs it identically rather than replaying it — warm equals cold by construction.
- *
- * One class for both halves so the aggregate needs no container binding to be shared: the registry
- * makes one instance per registration and partitions it into every chain it satisfies.
  */
-#[ExtensionOrder(priority: Priorities::LAST)]
-final class UnusableBodyDeclarations implements DocumentTransformer, RouteNoteCollector
+final class UnusableBodyDeclarations implements BuildReporter
 {
     /** The {@see RouteNotes} channel the observations travel on; the key is the request type's FQCN. */
     public const string CHANNEL = 'attribute.body-parameter-use';
@@ -64,9 +56,6 @@ final class UnusableBodyDeclarations implements DocumentTransformer, RouteNoteCo
      * @var class-string
      */
     public const string ATTRIBUTE = BodyParameter::class;
-
-    /** @var array<string, list<string>> request type FQCN ⇒ the deduped verdicts routes recorded for it */
-    private array $observations = [];
 
     /**
      * Record what ONE route saw about `$sourceClass`: that it wrote the type's `#[BodyParameter]`
@@ -93,75 +82,39 @@ final class UnusableBodyDeclarations implements DocumentTransformer, RouteNoteCo
         );
     }
 
-    public function channel(): string
-    {
-        return self::CHANNEL;
-    }
-
-    public function forget(): void
-    {
-        $this->observations = [];
-    }
-
     /**
-     * @param  list<string>  $values
-     */
-    public function collect(string $key, array $values): void
-    {
-        $verdicts = $this->observations[$key] ?? [];
-        foreach ($values as $value) {
-            if (! in_array($value, $verdicts, true)) {
-                $verdicts[] = $value;
-            }
-        }
-
-        $this->observations[$key] = $verdicts;
-    }
-
-    /**
-     * The types observed unusable somewhere and used nowhere, sorted by class name — an intrinsic key,
-     * so what the document reports and the order it reports it in are functions of the types themselves
-     * and never of the order the routes that met them were built.
+     * The types observed unusable somewhere and used nowhere, in order of name.
      *
      * @return list<string>
      */
-    public function unusable(): array
+    public static function unusable(BuildFindings $found): array
     {
-        $classes = [];
-        foreach ($this->observations as $class => $verdicts) {
-            if (in_array(self::UNUSABLE, $verdicts, true) && ! in_array(self::USED, $verdicts, true)) {
-                $classes[] = $class;
-            }
-        }
-
-        sort($classes);
-
-        return $classes;
+        return array_keys(array_filter(
+            $found->noted(self::CHANNEL),
+            static fn (array $verdicts): bool => in_array(self::UNUSABLE, $verdicts, true) && ! in_array(self::USED, $verdicts, true),
+        ));
     }
 
-    /** Publishes nothing: a declaration that reached no body wrote nothing there is to take back. */
-    public function transform(UirDocumentDraft $document, DocumentContext $context): void
+    public function report(BuildFindings $found): array
     {
         $short = Fqcn::short(self::ATTRIBUTE);
 
-        foreach ($this->unusable() as $class) {
-            $context->report(new Diagnostic(
-                severity: Severity::Warning,
-                code: 'attribute.schema-class-unusable',
-                message: sprintf(
-                    'The #[%s] on %s is read %s, and no operation this document builds from the type does; it was ignored.',
-                    $short,
-                    ClassNames::publishable($class),
-                    SchemaClassAttributes::CONDITIONAL[self::ATTRIBUTE],
-                ),
-                help: sprintf(
-                    'Every operation that recovers a request from this type is a read verb, where the same '
-                    .'validation rules become query parameters and nothing reads a declaration about a body. '
-                    .'Describe those with #[QueryParameter] on the action, or delete the #[%s]. If a write route '
-                    .'was meant to accept the type, the missing route is the real fix.',
-                    $short,
-                ),
-            ));
-        }
+        return array_map(static fn (string $class): Diagnostic => new Diagnostic(
+            severity: Severity::Warning,
+            code: 'attribute.schema-class-unusable',
+            message: sprintf(
+                'The #[%s] on %s is read %s, and no operation this document builds from the type does; it was ignored.',
+                $short,
+                ClassNames::publishable($class),
+                SchemaClassAttributes::CONDITIONAL[self::ATTRIBUTE],
+            ),
+            help: sprintf(
+                'Every operation that recovers a request from this type is a read verb, where the same '
+                .'validation rules become query parameters and nothing reads a declaration about a body. '
+                .'Describe those with #[QueryParameter] on the action, or delete the #[%s]. If a write route '
+                .'was meant to accept the type, the missing route is the real fix.',
+                $short,
+            ),
+        ), self::unusable($found));
     }
 }

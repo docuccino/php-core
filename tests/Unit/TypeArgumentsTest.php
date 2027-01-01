@@ -24,7 +24,7 @@ $page = static fn (array $arguments, array $more = []): array => ['identity' => 
 
 /** Published name => node id, and what could not be read. */
 $published = static function (array $types): array {
-    $bundle = FactsBundle::read((string) json_encode(['facts' => '0.1', 'types' => $types, 'operations' => []], JSON_PRESERVE_ZERO_FRACTION));
+    $bundle = FactsBundle::read((string) json_encode(['facts' => '0.1',  'adapter' => [], 'packages' => [], 'types' => $types, 'operations' => []], JSON_PRESERVE_ZERO_FRACTION));
     $components = new ComponentRegistry;
     $bundle->fileTypes($components);
     $ids = ComponentNames::rekey($components->schemaNodeIds(new IdentityGenerator), $components->schemaRenames());
@@ -173,7 +173,7 @@ it('takes two that say the same for one, whichever refers to it', function () us
         'Op' => $holds('p'), 'Oq' => $holds('q'),
     ]);
     $filed = static function (array $types): array {
-        $bundle = FactsBundle::read((string) json_encode(['facts' => '0.1', 'types' => $types, 'operations' => []]));
+        $bundle = FactsBundle::read((string) json_encode(['facts' => '0.1',  'adapter' => [], 'packages' => [], 'types' => $types, 'operations' => []]));
         $slots = $bundle->fileTypes($components = new ComponentRegistry);
 
         return [$bundle->problems(), $slots['p'] === $slots['q'], $components->schemas()[$slots['p']]['properties']['row']['description'], $components->schemas()[$slots['Oq']]['properties']['page'] === ['$ref' => '#/components/schemas/'.$slots['p']]];

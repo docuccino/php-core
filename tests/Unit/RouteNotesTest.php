@@ -3,6 +3,8 @@
 declare(strict_types=1);
 
 use Docuccino\Core\Document\Operation;
+use Docuccino\Core\Extensions\Context\BuildFindings;
+use Docuccino\Core\Extensions\Context\DocumentConfig;
 use Docuccino\Core\Extensions\Context\RouteNotes;
 use Docuccino\Core\Pipeline\OperationFragment;
 
@@ -76,4 +78,14 @@ it('drops a malformed note rather than hydrating a shape nothing can replay', fu
     ])->notes;
 
     expect($notes)->toBe(['deferral' => ['App\\Renderer::__invoke' => ['NotFound']]]);
+});
+
+it('puts the notes of every fragment together, whatever order they come in', function (): void {
+    $noted = static fn (array $notes): OperationFragment => new OperationFragment('/a', 'get', Operation::fromArray([]), 'GET /a', notes: $notes);
+    $found = static fn (array $fragments): BuildFindings => new BuildFindings(new DocumentConfig('default', []), $fragments);
+    $fragments = [$noted(['deferral' => ['b' => ['two', 'one']]]), $noted([]), $noted(['deferral' => ['b' => ['two'], 'a' => ['x']], 'other' => ['c' => ['y']]])];
+
+    expect($found($fragments)->noted('deferral'))->toBe(['a' => ['x'], 'b' => ['one', 'two']])
+        ->and($found(array_reverse($fragments))->noted('deferral'))->toBe(['a' => ['x'], 'b' => ['one', 'two']])
+        ->and($found($fragments)->noted('nothing'))->toBe([]);
 });

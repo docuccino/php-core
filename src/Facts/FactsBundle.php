@@ -22,10 +22,10 @@ use stdClass;
 /**
  * The types and facts read out of a bundle (docs/design/multi-language.md §4), facts by their operation.
  *
- * What cannot be read is left out and named in {@see problems()}, and reading never throws.
- * Its size is limited here, and what each type may spell by {@see TypeReader}.
+ * What cannot be read is left out and named in {@see problems()}. Only what no document can be made of throws
+ * ({@see UnreadableBundleException}): its size is limited here, and what each type may spell by {@see TypeReader}.
  *
- * @phpstan-type Entry array{facts: array<array-key, Fact>, unread: list<string>, group: string|null, name: string|null, links: OperationLinks|null, steps: list<array{workflow: string, step: array<string, mixed>}>}
+ * @phpstan-type Entry array{facts: array<array-key, Fact>, unread: list<string>, group: string|null, name: string|null, route: string|null, links: OperationLinks|null, steps: list<array{workflow: string, step: array<string, mixed>}>}
  *
  * @internal
  */
@@ -55,6 +55,9 @@ final class FactsBundle
     /** @var array<array-key, TypeDeclaration> by the key references name them by */
     private array $types = [];
 
+    /** @var array<string, true> what refers to each type and each shared response that was sent, read or not */
+    private array $sent = [];
+
     /** @var array<array-key, array<string, mixed>> the shared responses, by the key a fact names each by */
     private array $responses = [];
 
@@ -74,6 +77,8 @@ final class FactsBundle
      * @param  list<array<string, mixed>>|null  $documentSecurity  what the settings of the document ask of an operation
      *                                                             that names no requirement of its own
      * @param  string  $enumNaming  how the document spells the names of an enum
+     *
+     * @throws UnreadableBundleException where it is not a bundle of a version this knows, or a part it must have is missing
      */
     public static function read(string $json, ?array $documentSecurity = null, string $enumNaming = RepresentationPolicy::DEFAULT_ENUM_NAMING): self
     {
@@ -81,53 +86,52 @@ final class FactsBundle
         $bundle = new self($reader, $documentSecurity);
 
         if (strlen($json) > self::MAX_BYTES) {
-            $reader->report('bundle', 'has more than '.self::MAX_BYTES.' bytes');
-
-            return $bundle;
+            throw new UnreadableBundleException('bundle', 'has more than '.self::MAX_BYTES.' bytes', 'Split the application over several documents.');
         }
 
         try {
-            $sent = JsonValue::decode($json);
-        } catch (JsonException) {
-            $reader->report('bundle', 'is not JSON, or is nested too deeply to read');
-
-            return $bundle;
+            // PHP counts what is inside the innermost value as a level too.
+            $sent = JsonValue::decode($json, UnreadableBundleException::MAX_NESTING + 1);
+        } catch (JsonException $failure) {
+            throw $failure->getCode() === JSON_ERROR_DEPTH
+                ? UnreadableBundleException::tooDeep('bundle')
+                : new UnreadableBundleException('bundle', 'is not JSON', UnreadableBundleException::REWRITE);
         }
 
         $endless = self::endless($sent, 'bundle');
         if ($endless !== null) {
-            $reader->report($endless, 'is a number too large to be written, so nothing is read');
-
-            return $bundle;
+            throw new UnreadableBundleException($endless, 'is a number too large to be written', UnreadableBundleException::REWRITE);
         }
 
-        $root = $reader->object($sent, 'bundle');
-        if ($root === null) {
-            return $bundle;
-        }
-
-        $version = $root['facts'] ?? null;
+        $root = $reader->object($sent, 'bundle') ?? throw new UnreadableBundleException('bundle', 'is not an object', UnreadableBundleException::REWRITE);
+        ValueReader::required($root, ['facts'], 'bundle');
+        $version = $root['facts'];
         if (! is_string($version) || preg_match('/\A0\.\d+\z/', $version) !== 1) {
-            $reader->report('bundle.facts', 'is not a version this reads, which is 0.x');
-
-            return $bundle;
+            throw new UnreadableBundleException('bundle.facts', 'is not a version this reads, which is 0.x', UnreadableBundleException::UPDATE);
         }
 
+        ValueReader::required($root, ['adapter', 'packages', 'types', 'operations'], 'bundle');
         $reader->reportUnread($root, ['facts', 'adapter', 'packages', 'securitySchemes', 'responses', 'types', 'operations', 'webhooks', 'diagnostics'], 'bundle');
 
         if (array_key_exists('securitySchemes', $root)) {
             $bundle->securitySchemes($root['securitySchemes']);
         }
 
-        if (array_key_exists('types', $root)) {
-            $bundle->types = TypeReader::read($root['types'], $reader, $enumNaming);
+        foreach (['types' => TypeReferences::to(''), 'responses' => ResponseFact::SHARED] as $member => $prefix) {
+            foreach (is_array($root[$member] ?? null) ? array_keys($root[$member]) : [] as $key) {
+                $bundle->sent[$prefix.Pointer::escape((string) $key)] = true;
+            }
         }
+        $bundle->types = TypeReader::read($root['types'], $reader, $enumNaming);
 
         if (array_key_exists('responses', $root)) {
             $bundle->responses($root['responses']);
         }
 
-        foreach ($reader->list($root['operations'] ?? null, 'operations') as $index => $operation) {
+        if (! is_array($root['operations']) || ! array_is_list($root['operations'])) {
+            throw new UnreadableBundleException('bundle.operations', 'is not a list', UnreadableBundleException::REWRITE);
+        }
+        foreach ($root['operations'] as $index => $operation) {
             $bundle->operation($operation, "operations[{$index}]");
         }
         if (array_key_exists('webhooks', $root)) {
@@ -147,7 +151,7 @@ final class FactsBundle
     /**
      * Each operation {@see facts()} answers for, by method, path and host, whatever order they were sent in.
      *
-     * @return list<array{method: string, path: string, host: string|null, name: string|null, facts: list<Fact>}>
+     * @return list<array{method: string, path: string, host: string|null, name: string|null, route: string|null, facts: list<Fact>}>
      */
     public function operations(): array
     {
@@ -156,7 +160,7 @@ final class FactsBundle
             foreach ($paths as $path => $hosts) {
                 foreach ($hosts as $host => $operation) {
                     if ($operation !== null && str_starts_with($path, '/')) {
-                        $operations["{$method} {$path}\0{$host}"] = ['method' => $method, 'path' => $path, 'host' => $host === '' ? null : (string) $host, 'name' => $operation['name'], 'facts' => array_values($operation['facts'])];
+                        $operations["{$method} {$path}\0{$host}"] = ['method' => $method, 'path' => $path, 'host' => $host === '' ? null : (string) $host, 'name' => $operation['name'], 'route' => $operation['route'], 'facts' => array_values($operation['facts'])];
                     }
                 }
             }
@@ -343,7 +347,11 @@ final class FactsBundle
         }
         foreach ($this->typedFacts() as $at => [$fact]) {
             foreach ($fact->schemas() as $part => $schema) {
-                $schemas[self::partOf($at, $part)] = $schema;
+                // An extension may write a reference to nothing, which is published as in a normal build. One to a
+                // type the bundle does have is lost with it.
+                $schemas[self::partOf($at, $part)] = $fact instanceof OpenApiFact
+                    ? ['allOf' => array_map(static fn (string $key): array => ['$ref' => TypeReferences::to($key)], array_filter(ComponentNames::referenced($schema), fn (string $key): bool => isset($this->sent[TypeReferences::to($key)])))]
+                    : $schema;
             }
         }
 
@@ -362,9 +370,14 @@ final class FactsBundle
 
             $this->operations[$method][$path][$host]['facts'][$at] = $fact->withSchemas(array_map(static fn (): array => [], $gone));
             // Its body was to go over the ones that ranked below it, so they are no more certain than it is.
-            if ($fact instanceof ResponseFact && isset($gone[''])) {
-                $this->reader->report($at, "is about an answer, so `{$fact->status}` is published with a body of any shape");
-                $this->operations[$method][$path][$host]['unread'][] = $fact->status;
+            $status = match (true) {
+                $fact instanceof ResponseFact && isset($gone['']) => $fact->status,
+                $fact instanceof OpenApiFact => $fact->status(),
+                default => null,
+            };
+            if ($status !== null) {
+                $this->reader->report($at, "is about an answer, so `{$status}` is published with a body of any shape");
+                $this->operations[$method][$path][$host]['unread'][] = $status;
             }
         }
 
@@ -447,7 +460,8 @@ final class FactsBundle
             return;
         }
 
-        $this->reader->reportUnread($operation, ['method', 'path', 'host', 'name', 'handler', 'group', 'security', 'authorization', 'links', 'workflowSteps', 'source', 'dependencies', 'facts'], $at);
+        ValueReader::required($operation, ['method', 'path', 'handler', 'security', 'authorization', 'facts'], $at);
+        $this->reader->reportUnread($operation, ['method', 'path', 'host', 'name', 'route', 'handler', 'group', 'security', 'authorization', 'links', 'workflowSteps', 'source', 'dependencies', 'facts'], $at);
 
         // Nothing is made of either yet.
         if (array_key_exists('source', $operation)) {
@@ -493,6 +507,7 @@ final class FactsBundle
             return;
         }
 
+        ValueReader::required($webhook, ['name', 'method', 'facts'], $at);
         $this->reader->reportUnread($webhook, ['name', 'method', 'facts'], $at);
         $name = $this->reader->spelling($webhook['name'] ?? null, $at.'.name');
         $method = $this->reader->oneOf($webhook, 'method', self::METHODS, $at);
@@ -504,7 +519,7 @@ final class FactsBundle
 
         // One that cannot be told by its name may still be about the one its name would be without what is wrong with it.
         $meant = is_string($webhook['name'] ?? null) ? $name ?? trim((string) preg_replace('/[\x00-\x1F\x7F]/', '', $webhook['name'])) : null;
-        $read = $facts === null || $name === null || $method === null ? null : ['facts' => $facts, 'unread' => $unread, 'group' => null, 'name' => null, 'links' => null, 'steps' => []];
+        $read = $facts === null || $name === null || $method === null ? null : ['facts' => $facts, 'unread' => $unread, 'group' => null, 'name' => null, 'route' => null, 'links' => null, 'steps' => []];
         $this->place('webhook', $webhook, $meant === null ? null : self::WEBHOOK.$meant, '', $read, $at);
     }
 
@@ -545,8 +560,8 @@ final class FactsBundle
 
         // Both go through a draft, so what counts as the same is what publishes the same.
         $by = Contribution::integration('bundle');
-        $said = Access::of(self::draft([new SecurityFact($security, $by), new AuthorizationFact($requires, $by)]), null);
-        foreach (Access::of(self::draft($facts), $this->documentSecurity) as $member => $found) {
+        $said = Access::of(self::draft([new SecurityFact($security, $by), new AuthorizationFact($requires, $by)])->guard()->resolved(), null);
+        foreach (Access::of(self::draft($facts)->guard()->resolved(), $this->documentSecurity) as $member => $found) {
             if ($said[$member] !== $found) {
                 $this->reader->report("{$at}.{$member}", 'is not what the facts and the document\'s own security add up to, so the operation is left out');
 
@@ -554,11 +569,11 @@ final class FactsBundle
             }
         }
 
-        if ($host !== null && array_filter($facts, static fn (Fact $fact): bool => $fact instanceof OperationFact && $fact->servers !== null) === []) {
+        if ($host !== null && array_filter($facts, static fn (Fact $fact): bool => ($fact instanceof OperationFact && $fact->servers !== null) || ($fact instanceof OpenApiFact && $fact->target === '/servers')) === []) {
             $this->reader->report($at.'.host', 'is not published, as no `operation` fact states the `servers` it is on');
         }
 
-        return ['facts' => $this->withPathsRequired($facts, $at.'.facts'), 'unread' => $unread, 'group' => $this->reader->optionalText($operation, 'group', $at),
+        return ['facts' => $this->withPathsRequired($facts, $at.'.facts'), 'unread' => $unread, 'group' => $this->reader->optionalText($operation, 'group', $at), 'route' => $this->reader->optionalText($operation, 'route', $at),
             'name' => $this->reader->optionalText($operation, 'name', $at),
             'links' => array_key_exists('links', $operation) ? OperationLinksReader::read($operation['links'], $at.'.links', $this->reader) : null,
             'steps' => array_key_exists('workflowSteps', $operation) ? WorkflowStepReader::read($operation['workflowSteps'], $at.'.workflowSteps', $this->reader) : []];
@@ -640,12 +655,14 @@ final class FactsBundle
         $leftOut = false;
         foreach ($value as $index => $sent) {
             $fact = FactReader::read($sent, "{$at}[{$index}]", $this->reader);
-            $shared = $fact instanceof ResponseFact && $fact->reference !== null ? substr($fact->reference, strlen(ResponseFact::SHARED)) : null;
-            if ($shared !== null && ! isset($this->responses[$shared])) {
-                $this->reader->report("{$at}[{$index}].sharedResponse", "names `{$shared}`, which is no response that was read");
-                $fact = null;
+            foreach ($fact instanceof ResponseFact || $fact instanceof OpenApiFact ? $fact->sharedResponses() : [] as $shared) {
+                if (! isset($this->responses[$shared]) && ($fact instanceof ResponseFact || isset($this->sent[ResponseFact::SHARED.$shared]))) {
+                    $this->reader->report("{$at}[{$index}].".($fact instanceof ResponseFact ? 'sharedResponse' : 'value'), "names `{$shared}`, which is no response that was read");
+                    $fact = null;
+                }
             }
-            if (! $isCalled && ($fact instanceof SecurityFact || $fact instanceof AuthorizationFact || ($fact instanceof ParameterFact && $fact->in === 'path'))) {
+            if (! $isCalled && ($fact instanceof SecurityFact || $fact instanceof AuthorizationFact || ($fact instanceof ParameterFact && $fact->in === 'path')
+                || ($fact instanceof OpenApiFact && in_array(OpenApiFact::affects($fact->target), ['path', 'security'], true)))) {
                 $this->reader->report("{$at}[{$index}]", 'is about who calls it or the path it is at, and a webhook has neither');
                 $fact = null;
             }
@@ -717,7 +734,11 @@ final class FactsBundle
         // And the other way about: the body a stand-in hands to a status is one the lost fact could have replaced.
         $doubtful = array_merge($statuses, ...array_map(OperationDraft::standInsFor(...), $statuses));
 
-        $facts = array_filter($facts, static fn (Fact $fact): bool => ! $fact instanceof ResponseExamplesFact || ! in_array($fact->status, $doubtful, true));
+        $facts = array_filter($facts, static fn (Fact $fact): bool => match (true) {
+            $fact instanceof ResponseExamplesFact => ! in_array($fact->status, $doubtful, true),
+            $fact instanceof OpenApiFact => ! in_array($fact->status(), $doubtful, true) || ! str_starts_with($fact->target, "/responses/{$fact->status()}/content"),
+            default => true,
+        });
         $facts = array_map(static fn (Fact $fact): Fact => $fact instanceof ResponseFact && in_array($fact->status, $doubtful, true) ? self::widened($fact) : $fact, $facts);
         foreach ($statuses as $status) {
             $facts[] = new ResponseFact($status, Contribution::fallback(), description: ReasonPhrase::of($status), mediaType: '*/*', schema: []);

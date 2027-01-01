@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Docuccino\Core\Extensions;
 
 use Composer\InstalledVersions;
+use Docuccino\Core\Extensions\Contracts\BuildReporter;
 use Docuccino\Core\Extensions\Contracts\DocumentTransformer;
 use Docuccino\Core\Extensions\Contracts\EnvironmentDigestContributor;
 use Docuccino\Core\Extensions\Contracts\ErrorResponseFinalizer;
@@ -92,6 +93,7 @@ final readonly class ResolvedExtensions
      * @param  list<RouteNoteCollector>  $routeNoteCollectors  gated aggregators of per-route notes a document transformer reports
      * @param  list<ErrorResponseFinalizer>  $errorResponseFinalizers  applied in order to every mapped error response
      * @param  list<ExceptionTranslator>  $exceptionTranslators  asked in order before a throw is rendered; the first answer wins
+     * @param  list<BuildReporter>  $buildReporters  what reports once for the document
      */
     public function __construct(
         public array $routeResolvers = [],
@@ -110,6 +112,7 @@ final readonly class ResolvedExtensions
         public array $routeNoteCollectors = [],
         public array $errorResponseFinalizers = [],
         public array $exceptionTranslators = [],
+        public array $buildReporters = [],
     ) {
         $byPhase = [];
         foreach ($operationExtensions as $extension) {
@@ -330,7 +333,7 @@ final readonly class ResolvedExtensions
      */
     private function partitions(): array
     {
-        return [$this->routeResolvers, $this->operationExtensions, $this->typeToSchema, $this->exceptionToResponse, $this->documentTransformers, $this->ruleTransformers, $this->responseAnalysisTargets, $this->responseStatusResolvers, $this->payloadMediaTypeResolvers, $this->routeBindingSchemaResolvers, $this->routeBindingFieldSchemaResolvers, $this->routeBindingKeyResolvers, $this->environmentDigestContributors, $this->routeNoteCollectors, $this->errorResponseFinalizers, $this->exceptionTranslators];
+        return [$this->routeResolvers, $this->operationExtensions, $this->typeToSchema, $this->exceptionToResponse, $this->documentTransformers, $this->ruleTransformers, $this->responseAnalysisTargets, $this->responseStatusResolvers, $this->payloadMediaTypeResolvers, $this->routeBindingSchemaResolvers, $this->routeBindingFieldSchemaResolvers, $this->routeBindingKeyResolvers, $this->environmentDigestContributors, $this->routeNoteCollectors, $this->errorResponseFinalizers, $this->exceptionTranslators, $this->buildReporters];
     }
 
     /**

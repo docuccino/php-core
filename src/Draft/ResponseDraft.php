@@ -9,6 +9,8 @@ use Docuccino\Core\Document\ResponseObject;
 use Docuccino\Core\Extensions\Schema\ComponentNames;
 use Docuccino\Core\Facts\ErrorName;
 use Docuccino\Core\Facts\Fact;
+use Docuccino\Core\Facts\FactLog;
+use Docuccino\Core\Facts\OpenApiFact;
 use Docuccino\Core\Facts\ResponseExamplesFact;
 use Docuccino\Core\Facts\ResponseFact;
 use Docuccino\Core\Patch\Contribution;
@@ -106,7 +108,9 @@ final class ResponseDraft
     /** The fields {@see facts()} states. */
     private const array STATED = [self::COMPONENT, '$ref', 'description', 'headers'];
 
-    private readonly PatchGuard $guard;
+    private PatchGuard $guard;
+
+    private ?FactLog $log = null;
 
     /** Whether EVERY producer that keyed this response called its status a stand-in; null until one does. */
     private ?bool $statusUnplaced = null;
@@ -201,6 +205,22 @@ final class ResponseDraft
         $this->guard = new PatchGuard;
     }
 
+    /**
+     * One that is part of an operation, and has what is written to it kept.
+     *
+     * @internal Made by {@see OperationDraft::response()}.
+     */
+    public static function loggedAt(string $status, ?FactLog $log): self
+    {
+        $response = new self($status);
+        if ($log !== null) {
+            $response->log = $log;
+            $response->guard = new PatchGuard($log);
+        }
+
+        return $response;
+    }
+
     public function setDescription(?string $value, Contribution $by): PatchResult
     {
         return $this->guard->apply('description', $value, $by);
@@ -243,11 +263,17 @@ final class ResponseDraft
      */
     public function claimComponentName(?string $name, Contribution $by, bool $isStatusDefault = false, bool $namesResponse = false, ?string $description = null): PatchResult
     {
-        $result = $this->guard->apply(
-            self::COMPONENT,
-            $name !== null && ComponentNames::isLegal($name) ? $name : null,
-            $by,
-        );
+        $name = $name !== null && ComponentNames::isLegal($name) ? $name : null;
+        $result = PatchResult::NoOp;
+        $claim = function () use ($name, $by, &$result): void {
+            $result = $this->guard->apply(self::COMPONENT, $name, $by);
+        };
+        if ($this->log === null || $name === null) {
+            $claim();
+        } else {
+            $said = new ErrorName($name, $isStatusDefault, $namesResponse, $description);
+            $this->log->at('x-docuccino', 'facts', self::COMPONENT)->wrote($said->toArray(), $by, $claim);
+        }
 
         if ($result === PatchResult::Accepted) {
             $this->componentIsStatusDefault = $isStatusDefault;
@@ -339,6 +365,7 @@ final class ResponseDraft
     public function describeReferencedSchema(string $mediaType, string $description): void
     {
         if ($description !== '') {
+            $this->log?->at('x-docuccino', 'facts', self::SCHEMA_DESCRIPTIONS, $mediaType)->wrote($description);
             $this->schemaDescriptions[$mediaType][$description] = true;
         }
     }
@@ -355,6 +382,7 @@ final class ResponseDraft
      */
     public function recordStatusPlacement(bool $unplaced): void
     {
+        $this->log?->at('x-docuccino', 'facts', self::STATUS_UNPLACED)->wrote($unplaced);
         if (! $unplaced) {
             $this->statusUnplaced = false;
 
@@ -381,7 +409,13 @@ final class ResponseDraft
             return $this->discarded[$mediaType] ??= new SchemaDraft;
         }
 
-        return $this->content[$mediaType] ??= new SchemaDraft;
+        if (! isset($this->content[$mediaType])) {
+            $log = $this->log?->part('content', $mediaType);
+            $this->content[$mediaType] = $made = new SchemaDraft($log?->at('schema'));
+            $log?->while(fn (): bool => in_array($made, $this->content, true));
+        }
+
+        return $this->content[$mediaType];
     }
 
     /**
@@ -591,10 +625,23 @@ final class ResponseDraft
         }
 
         $this->namedMediaTypes[$mediaType] = $by;
-        foreach ($this->content as $key => $draft) {
-            if (self::covers((string) $key, $mediaType) && $draft->isSupersededBy($by)) {
-                unset($this->content[$key]);
+        foreach (array_keys($this->content) as $key) {
+            if (self::covers((string) $key, $mediaType)) {
+                $this->retireContent((string) $key, $by);
             }
+        }
+    }
+
+    /**
+     * Take away the body in one media type, where `$by` outranks everything said of it.
+     *
+     * @internal Called only by {@see supersedeMediaRange()} and {@see OpenApiFact}.
+     */
+    public function retireContent(string $mediaType, Contribution $by): void
+    {
+        if (($this->content[$mediaType] ?? null)?->isSupersededBy($by) === true) {
+            $this->log?->at('content', $mediaType)->wrote(null, $by);
+            unset($this->content[$mediaType]);
         }
     }
 
@@ -642,6 +689,7 @@ final class ResponseDraft
      */
     public function setExample(string $mediaType, mixed $example, array $placeholders = []): void
     {
+        $this->log?->keep(new ResponseExamplesFact($this->status, $mediaType, Contribution::fallback(), ['example' => $example], $placeholders));
         // `??=` exactly as it always was, so a first writer of `null` is still no writer at all; the set
         // is recorded only where the body it describes is the one that landed.
         $taken = ! isset($this->examples[$mediaType]);
@@ -692,6 +740,7 @@ final class ResponseDraft
             return;
         }
 
+        $this->log?->keep(new ResponseExamplesFact($this->status, $mediaType, Contribution::fallback(), named: $named));
         $merged = ($this->illustratedExamples[$mediaType] ?? []) + $named;
         ksort($merged);
         $this->illustratedExamples[$mediaType] = $merged;
@@ -708,6 +757,7 @@ final class ResponseDraft
     public function declareExamples(string $mediaType, array $named, mixed $singular = null): void
     {
         if ($named !== []) {
+            $this->log?->keep(new ResponseExamplesFact($this->status, $mediaType, Contribution::attribute(), named: $named));
             $merged = ($this->declaredExamples[$mediaType] ?? []) + $named;
             ksort($merged);
             $this->declaredExamples[$mediaType] = $merged;
@@ -725,6 +775,7 @@ final class ResponseDraft
      */
     public function declareExample(string $mediaType, mixed $example): void
     {
+        $this->log?->keep(new ResponseExamplesFact($this->status, $mediaType, Contribution::attribute(), ['example' => $example]));
         $this->declaredExample[$mediaType] ??= $example;
     }
 

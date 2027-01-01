@@ -16,7 +16,7 @@ use Docuccino\Core\Facts\ValueReader;
 
 /** The published field, whether it has to be sent, and what could not be read of it. */
 $field = static function (array $said): array {
-    $bundle = FactsBundle::read((string) json_encode(['facts' => '0.1', 'operations' => [], 'types' => ['a' => [
+    $bundle = FactsBundle::read((string) json_encode(['facts' => '0.1',  'adapter' => [], 'packages' => [], 'operations' => [], 'types' => ['a' => [
         'name' => 'A', 'fields' => [['name' => 'f', 'type' => ['kind' => 'scalar', 'scalar' => 'string'], 'presence' => 'required', ...$said]],
     ]]], JSON_PRESERVE_ZERO_FRACTION));
     $components = new ComponentRegistry;

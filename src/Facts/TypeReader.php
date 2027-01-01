@@ -52,7 +52,7 @@ final class TypeReader
         ksort($members, SORT_STRING);
 
         foreach ($members as $key => $declaration) {
-            if (! $reader->isSpelling((string) $key)) {
+            if (! ValueReader::isSpelling((string) $key)) {
                 $reader->report('types', 'has a key that is '.ValueReader::NOT_A_SPELLING);
 
                 continue;

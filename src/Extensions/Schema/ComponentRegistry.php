@@ -636,6 +636,19 @@ final class ComponentRegistry
     {
         return [
             ...$this->collisionsIn('schemas', 'Those names are stable but automatic — name the shapes yourself with #[SchemaName] on the source classes.'),
+            ...$this->givenNameCollisions(),
+        ];
+    }
+
+    /**
+     * The same for what has a name somebody gave it. A facts bundle has it under the name it is published by, so
+     * these are known only where it was registered.
+     *
+     * @return list<Diagnostic>
+     */
+    public function givenNameCollisions(): array
+    {
+        return [
             ...$this->collisionsIn('responses', 'Those names are stable but automatic — register the distinct ones under names of their own.'),
             ...$this->collisionsIn('securitySchemes', 'Those names are stable but automatic — two definitions under one scheme name usually means one document is describing two audiences.'),
         ];

@@ -17,7 +17,11 @@ use Docuccino\Core\Provenance\Source;
 /** @param  list<array<string, mixed>>  $facts */
 $read = static fn (mixed $links, array $facts = []): FactsBundle => FactsBundle::read((string) json_encode([
     'facts' => '0.1',
-    'operations' => [['method' => 'GET', 'path' => '/posts/{post}', 'security' => [], 'authorization' => [], 'links' => $links, 'facts' => $facts]],
+
+    'adapter' => [],
+    'packages' => [],
+    'types' => new stdClass,
+    'operations' => [['method' => 'GET', 'path' => '/posts/{post}', 'handler' => 'a', 'security' => [], 'authorization' => [], 'links' => $links, 'facts' => $facts]],
 ]));
 
 $links = static fn (FactsBundle $bundle): ?OperationLinks => $bundle->links('GET', '/posts/{post}');
@@ -42,7 +46,7 @@ it('reads back everything an operation can be linked by', function () use ($read
 it('tells an operation that says nothing of links from one that is not there', function () use ($read, $links): void {
     expect($links($read((object) [])))->toEqual(new OperationLinks)
         ->and($read((object) [])->links('GET', '/posts'))->toBeNull()
-        ->and($links(FactsBundle::read('{"facts":"0.1","operations":[]}')))->toBeNull();
+        ->and($links(FactsBundle::read('{"facts":"0.1","adapter":{},"packages":{},"types":{},"operations":[]}')))->toBeNull();
 });
 
 it('leaves out a part it cannot read whole, and keeps the operation and the part beside it', function (string $member, array $part, array $beside) use ($read, $links): void {

@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Docuccino\Core\Draft\OperationDraft;
+use Docuccino\Core\Draft\ResponseDraft;
 use Docuccino\Core\Patch\Contribution;
 
 /**
@@ -50,9 +51,10 @@ it('hands out one detached draft per media type, so a producer writing twice wri
 });
 
 it('treats an unrecognised status key as body-carrying rather than guessing', function (string $status): void {
-    $draft = new OperationDraft;
-    $draft->response($status)->content('application/json')->set('type', 'object', Contribution::inference());
+    // On its own, as an operation has no answer at one ({@see OperationDraft::isStatus()}).
+    $draft = new ResponseDraft($status);
+    $draft->content('application/json')->set('type', 'object', Contribution::inference());
 
-    expect($draft->freeze()->responses[$status]->content)->not->toBeNull();
+    expect($draft->freeze()->content)->not->toBeNull();
     // '204\n' is the anchoring trap: an unanchored `$` would match it and silently drop the body.
 })->with(['1', '11', '1XXX', 'x204', "204\n", '0204', '2040', 'unknown']);

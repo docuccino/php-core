@@ -13,6 +13,7 @@ use Docuccino\Core\Extensions\Context\DocumentContext;
 use Docuccino\Core\Extensions\Contracts\DocumentTransformer;
 use Docuccino\Core\Extensions\Contracts\RouteNoteCollector;
 use Docuccino\Core\Extensions\Document\UirDocumentDraft;
+use Docuccino\Core\Facts\UnreadableBundleException;
 use Docuccino\Core\Links\OperationLinks;
 use Docuccino\Core\Links\RenamedMembers;
 use Docuccino\Core\Links\ResponseLinkAssembly;
@@ -42,7 +43,7 @@ $compile = static fn (string $json, DocumentConfig $document, mixed ...$more): G
     ->compileBundle($json, $document, ...['transformers' => [new SharedErrorResponses], ...$more]);
 
 /** @param  list<array<string, mixed>>  $facts */
-$operation = static fn (array $facts, array $more = []): array => ['operations' => [['method' => 'GET', 'path' => '/a', 'security' => [], 'authorization' => [], 'facts' => $facts, ...$more]]];
+$operation = static fn (array $facts, array $more = []): array => ['operations' => [['method' => 'GET', 'path' => '/a', 'handler' => 'a', 'security' => [], 'authorization' => [], 'facts' => $facts, ...$more]]];
 $answer = ['fact' => 'response', 'affects' => 'response:200', 'producer' => 'inference', 'layer' => 'inference', 'status' => 200];
 
 it('makes a valid OpenAPI document of what a Go application sends', function (string $format) use ($sent, $settings, $compile): void {
@@ -82,6 +83,13 @@ it('publishes everything it was sent', function () use ($sent, $settings, $compi
         ->and($document['components']['securitySchemes'])->toBe(['bearerAuth' => ['scheme' => 'bearer', 'type' => 'http']]);
 });
 
+it('calls an operation in a report what the application calls it', function () use ($sent, $settings, $compile, $answer): void {
+    $entry = static fn (string $path, array $more = []): array => ['method' => 'GET', 'path' => $path, 'handler' => 'a', 'security' => [], 'authorization' => [], 'facts' => [$answer], ...$more];
+    $result = $compile($sent(['operations' => [$entry('/a/{x}'), $entry('/a/{y}', ['route' => 'GET /a/{y?}'])]]), $settings());
+
+    expect(array_column(array_map(static fn ($diagnostic): array => $diagnostic->toArray(), $result->diagnostics), 'routeSignature', 'code'))->toHaveKey('route.operation-collision', 'GET /a/{y?}');
+});
+
 it('makes the same document whatever order the operations and types are sent in', function () use ($sent, $settings, $compile): void {
     $bundle = (array) json_decode($sent());
     $turned = $sent(['operations' => array_reverse($bundle['operations']), 'types' => array_reverse((array) $bundle['types'])]);
@@ -113,7 +121,7 @@ it('calls an operation by its name where no fact says what to call it', function
         [$method, $path, $name, $id] = [...$operation, null, null];
         $stated = $id === null ? [] : [['fact' => 'operation', 'affects' => 'operation', 'producer' => 'fallback', 'layer' => 'fallback', 'operationId' => $id]];
 
-        return ['method' => $method, 'path' => $path, ...($name === null ? [] : ['name' => $name]), 'security' => [], 'authorization' => [], 'facts' => [$answer, ...$stated]];
+        return ['method' => $method, 'path' => $path, ...($name === null ? [] : ['name' => $name]), 'handler' => 'a', 'security' => [], 'authorization' => [], 'facts' => [$answer, ...$stated]];
     }, $operations);
     $result = $compile($sent(['operations' => $operations]), $settings(representation: ['operation_id' => $setting]));
     $paths = $result->document->toArray()['paths'];
@@ -158,7 +166,7 @@ it('publishes an instance of a generic type, and no type that is only an argumen
 });
 
 it('leaves out an operation it cannot be sure of, and says so', function () use ($sent, $settings, $compile, $operation, $answer): void {
-    $result = $compile($sent($operation([$answer, ['fact' => 'tenancy', 'affects' => 'security']])), $settings());
+    $result = $compile($sent($operation([$answer, ['fact' => 'native', 'affects' => 'security', 'producer' => 'inference', 'layer' => 'inference']])), $settings());
 
     expect($result->document->toArray()['paths'])->toBe([])
         ->and(array_map(static fn ($diagnostic): string => $diagnostic->code.' '.$diagnostic->severity->value, $result->diagnostics))->toContain('facts.unread warning');
@@ -359,4 +367,56 @@ it('says so where it cannot publish the host an operation is on', function () us
 
     expect($result->document->toArray()['paths']['/a']['get'])->not->toHaveKey('servers')
         ->and(implode(' ', array_map(static fn ($diagnostic): string => $diagnostic->message, $result->diagnostics)))->toContain('operations[0].host is not published');
+});
+
+/** Any adapter may be wrong about a status, so the core holds what it reads to the rule its own drafts have. */
+it('publishes no answer at a key that is no status, and no other in its place', function (int|string $status) use ($sent, $settings, $compile, $operation, $answer): void {
+    $shop = ['producer' => 'integration:shop', 'layer' => 'integration'];
+    $result = $compile($sent($operation([
+        [...$answer, ...$shop, 'affects' => 'response', 'status' => $status, 'description' => 'Odd.', 'mediaType' => 'a/b', 'type' => ['kind' => 'null']],
+        ['fact' => 'openapi', ...$shop, 'affects' => 'response:'.$status, 'target' => "/responses/{$status}/description", 'value' => 'Odd.'],
+    ])), $settings());
+    $reported = array_values(array_filter($result->diagnostics, static fn (Diagnostic $diagnostic): bool => $diagnostic->code !== 'go.handler-opaque'));
+
+    expect($result->document->toArray()['paths']['/a']['get'])->not->toHaveKey('responses')
+        ->and($reported)->toHaveCount(1)
+        ->and($reported[0]->message)->toBe("`integration:shop` gives an answer at `{$status}`, which is no status, so it is left out.")
+        ->and($reported[0]->routeSignature)->toBe('GET /a');
+})->with([1000, 999, 99, '4xx', 'abc']);
+
+/** A document nests 128 deep at most, and one that was read has to be written whatever puts more around its values. */
+it('reads nothing that nests too deep to be written', function (Closure $with) use ($sent, $settings, $compile): void {
+    $value = static fn (int $depth): array => array_reduce(range(1, $depth), static fn (array $value): array => ['a' => $value], ['a' => 1]);
+    $written = $refused = 0;
+    foreach (range(80, 125) as $depth) {
+        try {
+            $document = $compile($sent($with($value, $depth)), $settings())->document;
+            expect((new UirEmitter)->emit($document))->not->toBe('')
+                ->and(Formats::emit('openapi-3.1', $document, new EmitOptions)->output)->not->toBe('');
+            $written++;
+        } catch (UnreadableBundleException $failure) {
+            expect($failure->getMessage())->toContain('nests more than 112 deep');
+            $refused++;
+        }
+    }
+
+    expect($written)->toBeGreaterThan(0)->and($refused)->toBeGreaterThan(0);
+})->with(function () use ($operation, $answer): array {
+    $write = static fn (string $target, mixed $value, string $affects = 'response:200', array $more = []): array => $operation([$answer, ['fact' => 'openapi', 'affects' => $affects, 'producer' => 'shop', 'layer' => 'integration', 'target' => $target, 'value' => $value, ...$more]]);
+
+    return [
+        'by a target alone' => [static fn (Closure $value, int $depth): array => $write('/responses/200/content/a~1b/schema'.str_repeat('/properties/a', intdiv($depth, 2)).'/type', 'string')],
+        'by a target and its value' => [static fn (Closure $value, int $depth): array => $write('/responses/200/content/a~1b/schema/properties/a/example', $value($depth))],
+        'by a parameter' => [static fn (Closure $value, int $depth): array => $write('/parameters/query:a/schema/x-a', $value($depth), 'query')],
+        'by a member of the operation' => [static fn (Closure $value, int $depth): array => $write('/x-a', $value($depth), 'operation')],
+        'by an example of a body' => [static fn (Closure $value, int $depth): array => $write('/requestBody/content/a~1b/examples/a', ['value' => $value($depth)], 'body')],
+        'by an example of an answer' => [static fn (Closure $value, int $depth): array => $operation([$answer, [...$answer, 'fact' => 'response.examples', 'mediaType' => 'a/b', 'examples' => [['name' => 'a', 'value' => $value($depth)]]]])],
+        'by a shared response' => [static fn (Closure $value, int $depth): array => [...$operation([[...$answer, 'sharedResponse' => 'a']]), 'responses' => ['a' => ['description' => 'A.', 'content' => ['a/b' => ['example' => $value($depth)]]]]]],
+    ];
+});
+
+it('names the write that goes too deep', function () use ($sent, $settings, $compile, $operation): void {
+    $write = ['fact' => 'openapi', 'affects' => 'query', 'producer' => 'shop', 'layer' => 'integration', 'target' => '/parameters/query:a/schema'.str_repeat('/properties/a', 10_000), 'value' => (object) []];
+
+    expect(fn () => $compile($sent($operation([$write])), $settings()))->toThrow(UnreadableBundleException::class, 'operations[0].facts[0] nests more than 112 deep.');
 });

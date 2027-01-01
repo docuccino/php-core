@@ -21,7 +21,7 @@ $by = Contribution::attribute();
 $body = new BodyFact(['type' => 'string'], ['application/json'], true, $by);
 
 /** @param  list<array<string, mixed>>  $webhooks */
-$read = static fn (mixed $webhooks, array $types = []): FactsBundle => FactsBundle::read((string) json_encode(['facts' => '0.1', 'types' => (object) $types, 'operations' => [], 'webhooks' => $webhooks]));
+$read = static fn (mixed $webhooks, array $types = []): FactsBundle => FactsBundle::read((string) json_encode(['facts' => '0.1',  'adapter' => [], 'packages' => [], 'types' => (object) $types, 'operations' => [], 'webhooks' => $webhooks]));
 
 it('reads each webhook in the order it was sent, by name and method', function () use ($read, $body, $by): void {
     $internal = new OperationFact($by, internal: true);
@@ -41,7 +41,11 @@ it('reads each webhook in the order it was sent, by name and method', function (
 it('never takes a webhook for an operation, or an operation for a webhook', function () use ($body): void {
     $bundle = FactsBundle::read((string) json_encode([
         'facts' => '0.1',
-        'operations' => [['method' => 'POST', 'path' => '/webhooks.a', 'security' => [], 'authorization' => [], 'facts' => []]],
+
+        'adapter' => [],
+        'packages' => [],
+        'types' => new stdClass,
+        'operations' => [['method' => 'POST', 'path' => '/webhooks.a', 'handler' => 'a', 'security' => [], 'authorization' => [], 'facts' => []]],
         'webhooks' => [['name' => 'a', 'method' => 'POST', 'facts' => [$body->toArray()]]],
     ]));
 

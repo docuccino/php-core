@@ -62,6 +62,21 @@ final class ValueReader
         return $this->unlisted === 0 ? $this->problems : [...$this->problems, "bundle has {$this->unlisted} more problems, which are not listed."];
     }
 
+    /**
+     * Refuses the whole bundle where a part it must have is missing.
+     *
+     * @param  array<array-key, mixed>  $object
+     * @param  list<string>  $members
+     */
+    public static function required(array $object, array $members, string $at): void
+    {
+        foreach ($members as $member) {
+            if (! array_key_exists($member, $object)) {
+                throw new UnreadableBundleException($at, "has no `{$member}`", UnreadableBundleException::REWRITE);
+            }
+        }
+    }
+
     /** How many of the problems there are may mean that something takes more than was read of it. */
     public function losses(): int
     {
@@ -90,20 +105,22 @@ final class ValueReader
      * it; a confidence is only published, so the fact stands without one.
      *
      * @param  array<array-key, mixed>  $fact
+     * @param  bool  $asWritten  whether it is what an application's own code wrote, which may call itself anything and
+     *                           take any layer
      */
-    public function contribution(array $fact, string $at): ?Contribution
+    public function contribution(array $fact, string $at, bool $asWritten = false): ?Contribution
     {
         $producer = $fact['producer'] ?? null;
         $label = $fact['layer'] ?? null;
         $layer = is_string($label) ? Layer::fromLabel($label) : null;
 
-        if (! is_string($producer) || preg_match(self::PRODUCER, $producer) !== 1) {
+        if (! is_string($producer) || preg_match($asWritten ? self::TEXT : self::PRODUCER, $producer) !== 1) {
             $this->report($at.'.producer', 'is not one an adapter may name');
 
             return null;
         }
 
-        if ($layer === null || $layer->value > Layer::Attribute->value) {
+        if ($layer === null || (! $asWritten && $layer->value > Layer::Attribute->value)) {
             $this->report($at.'.layer', 'is not one an adapter may claim');
 
             return null;
@@ -329,7 +346,7 @@ final class ValueReader
     /** Text short enough to become part of an id or a name. */
     public function spelling(mixed $value, string $at): ?string
     {
-        if (is_string($value) && $this->isSpelling($value)) {
+        if (is_string($value) && self::isSpelling($value)) {
             return $value;
         }
 
@@ -338,7 +355,7 @@ final class ValueReader
         return null;
     }
 
-    public function isSpelling(string $value): bool
+    public static function isSpelling(string $value): bool
     {
         // Bytes first, as no character takes more than four, so a huge one is refused without being read.
         return strlen($value) <= self::MAX_SPELLING * 4

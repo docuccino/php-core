@@ -26,11 +26,13 @@ final class JsonValue
     private const int MAX_DEPTH = 128;
 
     /**
-     * @throws JsonException when the string is not JSON
+     * @param  int<1, max>  $depth  how deep it may nest
+     *
+     * @throws JsonException when the string is not JSON, or nests deeper
      */
-    public static function decode(string $json): mixed
+    public static function decode(string $json, int $depth = 512): mixed
     {
-        return self::normalize(json_decode($json, false, 512, JSON_THROW_ON_ERROR));
+        return self::normalize(json_decode($json, false, $depth, JSON_THROW_ON_ERROR));
     }
 
     /**

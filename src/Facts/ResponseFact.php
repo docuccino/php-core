@@ -60,6 +60,12 @@ final readonly class ResponseFact implements TypedFact
         public bool $isThrown = false,
     ) {}
 
+    /** @return list<string> the key of the shared response it is */
+    public function sharedResponses(): array
+    {
+        return $this->reference === null ? [] : [substr($this->reference, strlen(self::SHARED))];
+    }
+
     public function schemas(): array
     {
         $schemas = $this->schema === null ? [] : ['' => $this->schema];

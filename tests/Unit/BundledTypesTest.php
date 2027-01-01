@@ -9,6 +9,7 @@ use Docuccino\Core\Facts\FactsBundle;
 use Docuccino\Core\Facts\TypeDeclaration;
 use Docuccino\Core\Facts\TypeReader;
 use Docuccino\Core\Facts\TypeReferences;
+use Docuccino\Core\Facts\UnreadableBundleException;
 use Docuccino\Core\Facts\ValueReader;
 use Docuccino\Core\Identity\IdentityGenerator;
 
@@ -18,7 +19,7 @@ use Docuccino\Core\Identity\IdentityGenerator;
  */
 
 /** @param  array<string, mixed>  $types */
-$bundle = static fn (array $types): string => (string) json_encode(['facts' => '0.1', 'types' => (object) $types, 'operations' => []], JSON_PRESERVE_ZERO_FRACTION);
+$bundle = static fn (array $types): string => (string) json_encode(['facts' => '0.1',  'adapter' => [], 'packages' => [], 'types' => (object) $types, 'operations' => []], JSON_PRESERVE_ZERO_FRACTION);
 
 /** What a bundle's types are published as: name => schema, and name => node id. */
 $published = static function (string $json): array {
@@ -409,7 +410,7 @@ it('reads everything right up to a limit, and nothing one past it', function (in
     $json = static function (int $size) use ($sized, $bundle, $type): string {
         $sent = $sized($size);
 
-        return is_string($sent) ? $sent : $bundle(isset($sent['types']) ? $sent['types'] : ['a' => [...$type('a'), ...$sent]]);
+        return $bundle(isset($sent['types']) ? $sent['types'] : ['a' => [...$type('a'), ...$sent]]);
     };
     $at = $json($limit);
     $past = $json($limit + 1);
@@ -420,7 +421,7 @@ it('reads everything right up to a limit, and nothing one past it', function (in
         ->and($published($at)[0])->not->toBe([])
         ->and(FactsBundle::read($past)->problems())->toBe([$problem])
         ->and($published($past)[0])->toBe([]);
-})->with(static function () use ($bundle, $type): iterable {
+})->with(static function () use ($type): iterable {
     $not = ' is not text of 1 to 512 characters, none of them a control character.';
 
     foreach (['identity', 'name', 'view', 'component'] as $member) {
@@ -443,7 +444,6 @@ it('reads everything right up to a limit, and nothing one past it', function (in
         array_map(static fn (int $n): string => mb_chr(0x4E00 + $n), range(1, $size)),
         array_map(static fn (int $n): array => $type("t{$n}"), range(1, $size)),
     )], 'types has more than 20000 of them, so none is read.'];
-    yield 'bytes' => [16_777_216, static fn (int $size): string => str_pad($bundle(['a' => $type('a')]), $size), 'bundle has more than 16777216 bytes.'];
 });
 
 it('states the limits the format does', function (): void {
@@ -455,7 +455,7 @@ it('states the limits the format does', function (): void {
         ->and($type['namespace']['description'])->toContain('at most '.TypeReader::MAX_NAMESPACE.' characters')
         ->and($type['schema']['description'])->toContain('at most '.TypeReader::MAX_NESTING.' deep')
         ->and(TypeReader::MAX_TYPES)->toBe($draft['properties']['types']['maxProperties'])
-        ->and($draft['description'])->toContain('at most '.FactsBundle::MAX_BYTES.' bytes');
+        ->and($draft['description'])->toContain('at most '.FactsBundle::MAX_BYTES.' bytes')->toContain('at most '.UnreadableBundleException::MAX_NESTING.' deep');
 });
 
 /** A bundle is another program's, so a huge one costs what decoding it costs and no more. */

@@ -9,7 +9,6 @@ use Docuccino\Core\Content\CompiledContent;
 use Docuccino\Core\Diagnostics\Diagnostic;
 use Docuccino\Core\Diagnostics\DiagnosticCollector;
 use Docuccino\Core\Diagnostics\Severity;
-use Docuccino\Core\Document\Operation;
 use Docuccino\Core\Document\UirDocument;
 use Docuccino\Core\Draft\OperationDraft;
 use Docuccino\Core\Extensions\Context\DocumentConfig;
@@ -19,8 +18,10 @@ use Docuccino\Core\Extensions\Contracts\DocumentTransformer;
 use Docuccino\Core\Extensions\Contracts\RouteNoteCollector;
 use Docuccino\Core\Extensions\Schema\ComponentNames;
 use Docuccino\Core\Extensions\Schema\ComponentRegistry;
+use Docuccino\Core\Extensions\Validation\UnreadRuleNotices;
 use Docuccino\Core\Facts\Fact;
 use Docuccino\Core\Facts\FactsBundle;
+use Docuccino\Core\Facts\OpenApiFact;
 use Docuccino\Core\Facts\OperationFact;
 use Docuccino\Core\Facts\ResponseFact;
 use Docuccino\Core\Facts\SecurityFact;
@@ -34,7 +35,6 @@ use Docuccino\Core\Overlay\OverlayDocument;
 use Docuccino\Core\Patch\Contribution;
 use Docuccino\Core\SpecValidation\Finding;
 use Docuccino\Core\SpecValidation\Validator;
-use Docuccino\Core\Support\ReasonPhrase;
 use Docuccino\Core\Workflows\DeclaredSteps;
 use Docuccino\Core\Workflows\WorkflowAssembly;
 
@@ -102,7 +102,8 @@ final readonly class DocumentCompiler
         // Last, since it waits for the lints running beside everything above; the bag sorts what it holds.
         $bag->addAll($assembly->diagnostics());
 
-        return new GenerationResult($published, $bag->sorted(), $assembly->schemaSources);
+        // A rule class on many fields is one remedy, read across every route's notices once all are in.
+        return new GenerationResult($published, UnreadRuleNotices::grouped($bag->sorted()), $assembly->schemaSources);
     }
 
     /**
@@ -129,8 +130,8 @@ final readonly class DocumentCompiler
         $slots = $bundle->fileTypes($components);
         $documentId = $this->identity->documentId($document->key);
 
-        $fragments = [];
-        foreach ($bundle->operations() as ['method' => $method, 'path' => $path, 'host' => $host, 'name' => $name, 'facts' => $facts]) {
+        $fragments = $refused = [];
+        foreach ($bundle->operations() as ['method' => $method, 'path' => $path, 'host' => $host, 'name' => $name, 'route' => $route, 'facts' => $facts]) {
             $group = $document->tagDefaultStrategy() === 'controller' ? $bundle->group($method, $path, $host) : null;
             if ($group !== null) {
                 // Last and lowest, so any tags the adapter stated stand.
@@ -147,17 +148,23 @@ final readonly class DocumentCompiler
             foreach ($bundle->workflowSteps($method, $path, $host) as ['workflow' => $workflow, 'step' => $step]) {
                 DeclaredSteps::record($notes, "{$method} {$path}", $workflow, $step);
             }
+            $signature = $route ?? "{$method} {$host}{$path}";
+            $draft = self::draft($facts, $bundle, $components, $slots, $representation);
             $fragments[] = new OperationFragment(
                 $path,
                 strtolower($method),
-                $this->operation($facts, $bundle, $components, $slots, $representation, $this->identity->operationId($documentId, $method, $path, $host)),
-                "{$method} {$host}{$path}",
+                $this->identities->stamp($draft->freeze(), $this->identity->operationId($documentId, $method, $path, $host)),
+                $signature,
                 notes: $notes->all(),
             );
+            array_push($refused, ...$draft->refusedStatuses($signature));
         }
         foreach ($bundle->webhooks() as ['name' => $name, 'method' => $method, 'facts' => $facts]) {
-            $id = $this->identity->webhookId($documentId, $method, $name);
-            $fragments[] = new OperationFragment($name, strtolower($method), $this->operation($facts, $bundle, $components, $slots, $representation, $id), "{$method} webhooks.{$name}", webhook: true);
+            $signature = "{$method} webhooks.{$name}";
+            $draft = self::draft($facts, $bundle, $components, $slots, $representation);
+            $operation = $this->identities->stamp($draft->freeze(), $this->identity->webhookId($documentId, $method, $name));
+            $fragments[] = new OperationFragment($name, strtolower($method), $operation, $signature, webhook: true);
+            array_push($refused, ...$draft->refusedStatuses($signature));
         }
 
         $unread = array_map(static fn (string $problem): Diagnostic => new Diagnostic(
@@ -169,7 +176,7 @@ final readonly class DocumentCompiler
 
         [$transformers, $collectors] = self::joining($transformers, $collectors);
 
-        return $this->compile($document, $fragments, $components, [...$bundle->diagnostics(), ...$unread], $content, $overlays, $transformers, $collectors, $meanwhile);
+        return $this->compile($document, $fragments, $components, [...$bundle->diagnostics(), ...$unread, ...$refused], $content, $overlays, $transformers, $collectors, $meanwhile);
     }
 
     /**
@@ -203,20 +210,21 @@ final readonly class DocumentCompiler
      * @param  list<Fact>  $facts
      * @param  array<string, string>  $slots  as {@see FactsBundle::fileTypes()} answers
      */
-    private function operation(array $facts, FactsBundle $bundle, ComponentRegistry $components, array $slots, RepresentationPolicy $representation, string $id): Operation
+    private static function draft(array $facts, FactsBundle $bundle, ComponentRegistry $components, array $slots, RepresentationPolicy $representation): OperationDraft
     {
         $draft = new OperationDraft($representation);
         foreach ($facts as $fact) {
-            if ($fact instanceof SecurityFact) {
-                foreach ($fact->schemes() as $name) {
-                    $scheme = $bundle->securityScheme($name);
-                    if ($scheme !== null) {
-                        $components->registerSecurityScheme($name, $scheme);
-                    }
+            foreach ($fact instanceof SecurityFact || $fact instanceof OpenApiFact ? $fact->schemes() : [] as $name) {
+                $scheme = $bundle->securityScheme($name);
+                if ($scheme !== null) {
+                    $components->registerSecurityScheme($name, $scheme);
                 }
-            } elseif ($fact instanceof ResponseFact && $fact->reference !== null) {
-                $key = substr($fact->reference, strlen(ResponseFact::SHARED));
-                $components->registerResponse($key, ComponentNames::rename($bundle->sharedResponse($key) ?? [], $slots));
+            }
+            foreach ($fact instanceof ResponseFact || $fact instanceof OpenApiFact ? $fact->sharedResponses() : [] as $key) {
+                $response = $bundle->sharedResponse($key);
+                if ($response !== null) {
+                    $components->registerResponse($key, ComponentNames::rename($response, $slots));
+                }
             }
 
             $draft->state($fact instanceof TypedFact
@@ -224,15 +232,9 @@ final readonly class DocumentCompiler
                 : $fact);
         }
 
-        // OpenAPI requires a description, and a fact may leave it out.
-        foreach ($draft->responseStatuses() as $status) {
-            $response = $draft->response($status);
-            if ($response->resolvedField('description') === null && $response->resolvedField('$ref') === null) {
-                $draft->state(new ResponseFact($status, Contribution::fallback(), description: ReasonPhrase::of($status)));
-            }
-        }
+        $draft->describeResponses();
 
-        return $this->identities->stamp($draft->freeze(), $id);
+        return $draft;
     }
 
     /**

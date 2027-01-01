@@ -83,11 +83,12 @@ final readonly class AuthorizationFact implements Fact
      * What an operation ends up asking for, whoever stated it, in the words of this fact. What they have no word for
      * is passed on as it was found, for {@see AuthorizationFactReader} to refuse.
      *
+     * @param  array<string, mixed>  $operation
      * @return list<mixed>
      */
-    public static function requirementsOf(OperationDraft $operation): array
+    public static function requirementsOf(array $operation): array
     {
-        return self::requirementsIn($operation->resolvedField('x-permissions'), $operation->resolvedField('x-abilities'));
+        return self::requirementsIn($operation['x-permissions'] ?? [], $operation['x-abilities'] ?? []);
     }
 
     /**

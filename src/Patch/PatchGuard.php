@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Docuccino\Core\Patch;
 
+use Docuccino\Core\Facts\FactLog;
 use Docuccino\Core\Provenance\OverrodeEntry;
 use Docuccino\Core\Provenance\Provenance;
 use Docuccino\Core\Provenance\ProvenanceRecord;
@@ -39,11 +40,16 @@ final class PatchGuard
      */
     private array $fields = [];
 
+    /** @param  FactLog|null  $log  where these fields are, if what is written to them is kept */
+    public function __construct(private readonly ?FactLog $log = null) {}
+
     public function apply(string $field, mixed $value, Contribution $by): PatchResult
     {
         if ($value === null) {
             return PatchResult::NoOp;
         }
+
+        $this->log?->at($field)->wrote($value, $by);
 
         $state = $this->fields[$field] ?? null;
 

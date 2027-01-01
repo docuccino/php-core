@@ -178,7 +178,7 @@ it('says nothing of a step whose operation it does not publish', function () use
     $bundle = json_decode($sent(['GET /tickets' => [['workflow' => 'a', 'order' => 1]], 'POST /tickets' => [['workflow' => 'a', 'order' => 2]]]));
     foreach ($bundle->operations as $operation) {
         if ($operation->method === 'POST') {
-            $operation->facts[] = ['fact' => 'tenancy', 'affects' => 'security'];
+            $operation->facts[] = ['fact' => 'native', 'affects' => 'security', 'producer' => 'inference', 'layer' => 'inference'];
         }
     }
     $result = $compile((string) json_encode($bundle));

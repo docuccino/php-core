@@ -53,6 +53,7 @@ final class DiagnosticDocs
         'postman' => 'postman-collections',
         'query-builder' => 'package-integrations',
         'rate-limit' => 'package-integrations',
+        'response' => 'responses-recovered-from-your-code',
         'response-link' => 'response-links',
         'route' => 'routes-operations-and-names',
         'route-binding' => 'routes-operations-and-names',

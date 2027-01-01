@@ -25,5 +25,6 @@ final class OperationPipeline
                 $extension->handle($operation, $context);
             }
         }
+        $operation->describeResponses();
     }
 }

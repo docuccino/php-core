@@ -59,6 +59,8 @@ final readonly class OperationFragment
      * @param  array<string, array<string, list<string>>>  $notes  {@see RouteNotes} channel → key → values this route contributed to a document-level aggregate
      * @param  bool  $webhook  whether this operation is published under `webhooks` instead of `paths`, in which case {@see $path} is the webhook's name rather than a path template
      * @param  list<array<string, mixed>>|null  $facts
+     * @param  ?string  $host  the host the route is bound to, kept like {@see $handler} for a facts bundle alone
+     * @param  ?string  $handler  what answers it, as a reader of the application would name it
      */
     public function __construct(
         public string $path,
@@ -77,6 +79,8 @@ final readonly class OperationFragment
         public array $notes = [],
         public bool $webhook = false,
         public ?array $facts = null,
+        public ?string $host = null,
+        public ?string $handler = null,
     ) {}
 
     /**
@@ -129,6 +133,8 @@ final readonly class OperationFragment
             notes: $this->notes,
             webhook: $this->webhook,
             facts: $this->facts === null ? null : array_map(static fn (array $fact): array => FactReader::renamedIn($fact, $schemas, $responses, $securitySchemes), $this->facts),
+            host: $this->host,
+            handler: $this->handler,
         );
     }
 
@@ -155,6 +161,8 @@ final readonly class OperationFragment
             notes: $this->notes,
             webhook: $this->webhook,
             facts: $this->facts,
+            host: $this->host,
+            handler: $this->handler,
         );
     }
 
@@ -179,7 +187,7 @@ final readonly class OperationFragment
             'componentSecuritySchemeBases' => $this->componentSecuritySchemeBases,
             'notes' => $this->notes,
             'webhook' => $this->webhook,
-            ...($this->facts === null ? [] : ['facts' => $this->facts]),
+            ...array_filter(['facts' => $this->facts, 'host' => $this->host, 'handler' => $this->handler], static fn (mixed $kept): bool => $kept !== null),
         ];
     }
 
@@ -211,6 +219,8 @@ final readonly class OperationFragment
             )),
             webhook: ($data['webhook'] ?? null) === true,
             facts: Hydrate::listOfMaps($data['facts'] ?? null),
+            host: Hydrate::stringOrNull($data['host'] ?? null),
+            handler: Hydrate::stringOrNull($data['handler'] ?? null),
         );
     }
 }

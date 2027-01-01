@@ -6,6 +6,7 @@ namespace Docuccino\Core\Draft;
 
 use Docuccino\Core\Document\NodeExtension;
 use Docuccino\Core\Document\Parameter;
+use Docuccino\Core\Facts\FactLog;
 use Docuccino\Core\Patch\Contribution;
 use Docuccino\Core\Patch\PatchGuard;
 use Docuccino\Core\Patch\PatchResult;
@@ -45,12 +46,18 @@ final class ParameterDraft
 
     private ?string $id = null;
 
+    /**
+     * @internal An extension is given one by the draft it is part of.
+     *
+     * @param  FactLog|null  $log  where it is, if what is written to it is kept
+     */
     public function __construct(
         public readonly string $in,
         public readonly string $name,
+        private readonly ?FactLog $log = null,
     ) {
-        $this->guard = new PatchGuard;
-        $this->schema = new SchemaDraft;
+        $this->guard = new PatchGuard($log);
+        $this->schema = new SchemaDraft($log?->at('schema'));
         $this->descriptionNotes = new DescriptionNotes;
     }
 
@@ -66,6 +73,7 @@ final class ParameterDraft
      */
     public function declareDescriptionNote(string $note, Contribution $by, bool $inOwnDescription = false): void
     {
+        $this->log?->at('description')->wrote($note, $by, isNote: true, inDescription: $inOwnDescription);
         $this->descriptionNotes->declare($note, $by, $inOwnDescription);
     }
 
@@ -98,6 +106,9 @@ final class ParameterDraft
      */
     public function declareExamples(array $named): void
     {
+        foreach ($this->log === null ? [] : $named as $name => $example) {
+            $this->log?->at('examples', (string) $name)->wrote($example);
+        }
         $merged = $this->declaredExamples + $named;
         ksort($merged);
         $this->declaredExamples = $merged;
@@ -106,6 +117,7 @@ final class ParameterDraft
     /** Record an additive `x-docuccino` semantic fact on this parameter (e.g. a route-binding note). */
     public function setDocuccinoFact(string $key, mixed $value): void
     {
+        $this->log?->at('x-docuccino', 'facts', $key)->wrote($value);
         $this->facts[$key] = $value;
     }
 

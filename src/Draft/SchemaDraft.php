@@ -8,6 +8,7 @@ use Docuccino\Core\Document\NodeExtension;
 use Docuccino\Core\Document\SchemaObject;
 use Docuccino\Core\Extensions\Validation\DeepObjectMembers;
 use Docuccino\Core\Facts\ErrorName;
+use Docuccino\Core\Facts\FactLog;
 use Docuccino\Core\Patch\Contribution;
 use Docuccino\Core\Patch\PatchGuard;
 use Docuccino\Core\Patch\PatchResult;
@@ -71,10 +72,15 @@ final class SchemaDraft
 
     private readonly DescriptionNotes $descriptionNotes;
 
-    public function __construct()
+    /**
+     * @internal An extension is given one by the draft it is part of.
+     *
+     * @param  FactLog|null  $log  where it is, if what is written to it is kept
+     */
+    public function __construct(private readonly ?FactLog $log = null)
     {
-        $this->guard = new PatchGuard;
-        $this->requiredMembers = new PatchGuard;
+        $this->guard = new PatchGuard($log);
+        $this->requiredMembers = new PatchGuard($log?->at('required'));
         $this->descriptionNotes = new DescriptionNotes;
     }
 
@@ -85,6 +91,7 @@ final class SchemaDraft
      */
     public function declareDescriptionNote(string $note, Contribution $by, bool $inOwnDescription = false): void
     {
+        $this->log?->at('description')->wrote($note, $by, isNote: true, inDescription: $inOwnDescription);
         $this->descriptionNotes->declare($note, $by, $inOwnDescription);
     }
 
@@ -190,6 +197,18 @@ final class SchemaDraft
      */
     public function declareShape(array $schema, Contribution $by): void
     {
+        if ($this->log === null) {
+            $this->writeShape($schema, $by);
+
+            return;
+        }
+
+        $this->log->wrote($schema, $by, fn () => $this->writeShape($schema, $by), isWhole: true);
+    }
+
+    /** @param  array<string, mixed>  $schema */
+    private function writeShape(array $schema, Contribution $by): void
+    {
         $this->declaredBy = $by;
         $under = $this->under($schema, $by);
         if ($under !== null) {
@@ -272,7 +291,13 @@ final class SchemaDraft
 
     public function property(string $name): self
     {
-        return $this->properties[$name] ??= new self;
+        if (! isset($this->properties[$name])) {
+            $log = $this->log?->part('properties', $name);
+            $this->properties[$name] = $made = new self($log);
+            $log?->while(fn (): bool => in_array($made, $this->properties, true));
+        }
+
+        return $this->properties[$name];
     }
 
     public function hasProperty(string $name): bool
@@ -331,6 +356,7 @@ final class SchemaDraft
      */
     public function removeProperty(string $name): bool
     {
+        $this->log?->at('properties', $name)->wrote(null);
         $published = $this->publishesProperty($name);
 
         unset($this->properties[$name]);
@@ -358,6 +384,7 @@ final class SchemaDraft
      */
     public function assignMock(?array $mock): self
     {
+        $this->log?->at('x-docuccino', 'mock')->wrote($mock === null ? null : (object) $mock);
         $this->mock = $mock;
 
         return $this;
@@ -371,6 +398,7 @@ final class SchemaDraft
      */
     public function setDocuccinoFact(string $key, mixed $value): self
     {
+        $this->log?->at('x-docuccino', 'facts', $key)->wrote($value);
         $this->facts[$key] = $value;
 
         return $this;

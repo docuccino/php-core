@@ -11,7 +11,7 @@ use Docuccino\Core\Facts\FactsBundle;
  */
 
 /** @param  list<mixed>  $sent */
-$read = static fn (mixed $sent): FactsBundle => FactsBundle::read((string) json_encode(['facts' => '0.1', 'operations' => [], 'diagnostics' => $sent]));
+$read = static fn (mixed $sent): FactsBundle => FactsBundle::read((string) json_encode(['facts' => '0.1',  'adapter' => [], 'packages' => [], 'types' => new stdClass, 'operations' => [], 'diagnostics' => $sent]));
 
 $whole = [
     'severity' => 'warning',
