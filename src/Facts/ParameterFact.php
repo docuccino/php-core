@@ -224,7 +224,7 @@ final readonly class ParameterFact implements TypedFact
     private function addToMember(SchemaDraft $member, ?array $type): void
     {
         foreach (self::withoutHints($type ?? [], $member) as $keyword => $value) {
-            $member->set($keyword, $value, $this->by);
+            $member->set((string) $keyword, $value, $this->by);
         }
         $member->set('format', $this->format, $this->by);
         $member->set('description', $this->description, $this->by);
@@ -270,7 +270,7 @@ final readonly class ParameterFact implements TypedFact
             }
         }
         foreach ($beside as $keyword => $value) {
-            $schema->set($keyword, $value, $this->by);
+            $schema->set((string) $keyword, $value, $this->by);
         }
     }
 
@@ -283,11 +283,11 @@ final readonly class ParameterFact implements TypedFact
     {
         $default = $this->default;
         foreach (self::withoutHints($type ?? [], $schema) as $keyword => $value) {
-            if ($keyword !== 'enum' && FactType::isConstraint($keyword)) {
+            if ($keyword !== 'enum' && FactType::isConstraint((string) $keyword)) {
                 $schema->set('default', $default, $this->by);
                 $default = null;
             }
-            $schema->set($keyword, $value, $this->by);
+            $schema->set((string) $keyword, $value, $this->by);
         }
         $schema->set('default', $default, $this->by);
     }

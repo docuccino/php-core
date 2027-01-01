@@ -484,13 +484,13 @@ final class FactType
         $each = static fn (mixed $inner): mixed => is_array($inner) ? (object) self::limits($inner, $isLiteral) : $inner;
         $limits = [];
         foreach (Arr::stringKeyed($schema) as $keyword => $value) {
-            $position = $isLiteral && $keyword !== 'items' ? null : SchemaKeywords::positionOf($keyword);
+            $position = $isLiteral && $keyword !== 'items' ? null : SchemaKeywords::positionOf((string) $keyword);
             if ($position === SchemaKeywords::POSITION_SCHEMA) {
                 $limits[$keyword] = $each($value);
             } elseif ($position !== null && is_array($value)) {
                 $members = array_map($each, $value);
                 $limits[$keyword] = $position === SchemaKeywords::POSITION_SCHEMA_MAP ? (object) $members : $members;
-            } elseif (in_array($keyword, ['type', 'const', 'required'], true) || self::isConstraint($keyword)) {
+            } elseif (in_array($keyword, ['type', 'const', 'required'], true) || self::isConstraint((string) $keyword)) {
                 $limits[$keyword] = $value;
             }
         }

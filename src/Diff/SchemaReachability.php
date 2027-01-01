@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Docuccino\Core\Diff;
 
 use Docuccino\Core\Contract\Pointer;
+use Docuccino\Core\Document\DocumentGraph;
 use Docuccino\Core\Document\UirDocument;
 
 /**
@@ -27,13 +28,16 @@ final readonly class SchemaReachability
     private const string PREFIX = '#/components/schemas/';
 
     /**
-     * @param  array<string, true>  $names
+     * @param  array<array-key, true>  $names
+     * @param  array<array-key, array<array-key, true>>  $reachedFrom  the schemas each schema leads to, itself
      */
-    private function __construct(private array $names) {}
+    private function __construct(private array $names, private array $reachedFrom) {}
 
     public static function of(UirDocument $document): self
     {
-        return new self(self::close(self::rootsOf($document), self::schemaArrays($document)));
+        $reachedFrom = self::reachedFrom($document);
+
+        return new self(self::close(self::rootsOf($document), $reachedFrom), $reachedFrom);
     }
 
     public function reaches(string $name): bool
@@ -42,39 +46,44 @@ final readonly class SchemaReachability
     }
 
     /**
-     * @return array<string, array<array-key, mixed>>
+     * What each schema names itself, and what a `discriminator` lets stand in for it.
+     *
+     * @return array<array-key, array<array-key, true>>
      */
-    public static function schemaArrays(UirDocument $document): array
+    private static function reachedFrom(UirDocument $document): array
     {
-        $schemas = [];
-        foreach ($document->components?->schemaValues() ?? [] as $name => $schema) {
-            // A boolean schema holds no strings, so it reaches nothing — and it keeps its NAME here, or a
-            // `$ref` pointing at it would read as naming a schema this document does not declare.
-            $schemas[(string) $name] = is_array($schema) ? $schema : [];
+        $schemas = array_filter($document->components?->schemaValues() ?? [], is_array(...));
+        $reached = array_map(self::namesIn(...), $schemas);
+        foreach (self::subtypes($schemas) as $parent => $subtypes) {
+            $reached[$parent] += $subtypes;
         }
 
-        return $schemas;
+        return $reached;
     }
 
     /**
-     * The roots, closed transitively over the schemas they reach.
+     * $roots and every schema they lead to.
      *
-     * @param  array<string, true>  $roots
-     * @param  array<string, array<array-key, mixed>>  $schemas
-     * @return array<string, true>
+     * @param  array<array-key, true>  $roots
+     * @return array<array-key, true>
      */
-    public static function close(array $roots, array $schemas): array
+    public function from(array $roots): array
+    {
+        return self::close($roots, $this->reachedFrom);
+    }
+
+    /**
+     * @param  array<array-key, true>  $roots
+     * @param  array<array-key, array<array-key, true>>  $reachedFrom
+     * @return array<array-key, true>
+     */
+    private static function close(array $roots, array $reachedFrom): array
     {
         $reached = $roots;
         $pending = array_keys($reached);
 
         while ($pending !== []) {
-            $schema = $schemas[array_pop($pending)] ?? null;
-            if ($schema === null) {
-                continue;
-            }
-
-            foreach (array_keys(self::namesIn($schema)) as $name) {
+            foreach ($reachedFrom[array_pop($pending)] ?? [] as $name => $_) {
                 if (! isset($reached[$name])) {
                     $reached[$name] = true;
                     $pending[] = $name;
@@ -83,6 +92,38 @@ final readonly class SchemaReachability
         }
 
         return $reached;
+    }
+
+    /**
+     * What may stand where a schema with a `discriminator` is named without being named itself: every schema that
+     * extends it through `allOf`, at any remove. OpenAPI lets the tag be the name of any of those.
+     *
+     * @param  array<string, array<array-key, mixed>>  $schemas
+     * @return array<string, array<string, true>> parent => the schemas beneath it
+     */
+    private static function subtypes(array $schemas): array
+    {
+        $children = [];
+        foreach ($schemas as $name => $schema) {
+            foreach (is_array($schema['allOf'] ?? null) ? $schema['allOf'] : [] as $part) {
+                $parent = is_array($part) && is_string($part['$ref'] ?? null) ? DocumentGraph::componentParts($part['$ref']) : null;
+                if ($parent !== null && $parent[0] === 'schemas') {
+                    $children[$parent[1]][$name] = true;
+                }
+            }
+        }
+
+        $out = [];
+        foreach (array_keys($children) as $parent) {
+            if (is_array($schemas[$parent]['discriminator'] ?? null)) {
+                $out[$parent] = $children[$parent];
+                for ($pending = $children[$parent]; $pending !== []; $out[$parent] += $pending) {
+                    $pending = array_diff_key(array_replace([], ...array_values(array_intersect_key($children, $pending))), $out[$parent]);
+                }
+            }
+        }
+
+        return $out;
     }
 
     /**
@@ -107,21 +148,39 @@ final readonly class SchemaReachability
      */
     public static function namesIn(array $node): array
     {
-        $out = [];
-        self::collect($node, $out);
+        return self::mentionsIn($node)[0];
+    }
 
-        return $out;
+    /**
+     * The schemas $node names, and the pointers it holds to any other component.
+     *
+     * @param  array<array-key, mixed>  $node
+     * @return array{array<string, true>, array<string, true>}
+     */
+    public static function mentionsIn(array $node): array
+    {
+        $names = $pointers = [];
+        self::collect($node, $names, $pointers);
+
+        return [$names, $pointers];
     }
 
     /**
      * @param  array<array-key, mixed>  $node
      * @param  array<string, true>  $out
+     * @param  array<string, true>  $pointers
      */
-    private static function collect(array $node, array &$out): void
+    private static function collect(array $node, array &$out, array &$pointers): void
     {
-        foreach ($node as $value) {
+        foreach ($node as $key => $value) {
             if (is_array($value)) {
-                self::collect($value, $out);
+                self::collect($value, $out, $pointers);
+                // A tag may name its schema without a pointer.
+                if ($key === 'discriminator' && is_array($value['mapping'] ?? null)) {
+                    $out += array_fill_keys(array_filter($value['mapping'], static fn (mixed $name): bool => is_string($name) && preg_match('/^[\w.-]+$/', $name) === 1), true);
+                }
+            } elseif ($key === '$ref' && is_string($value) && str_starts_with($value, '#/components/') && ! str_starts_with($value, self::PREFIX)) {
+                $pointers[$value] = true;
             } elseif (is_string($value)) {
                 self::namesInString($value, $out);
             }

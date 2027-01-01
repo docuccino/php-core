@@ -951,7 +951,7 @@ final readonly class OpenApi30DownlevelEmitter implements ReportingEmitter
         if ($type === 'null' || $type === ['null']) {
             // A value list already there says which nulls it admits; a `const` becomes one further on.
             $listed = array_key_exists('enum', $schema) || array_key_exists('const', $schema);
-            $schema = [...$schema, ...($listed ? array_diff_key(self::NULL_SCHEMA, ['enum' => true]) : self::NULL_SCHEMA)];
+            $schema = array_replace($schema, $listed ? array_diff_key(self::NULL_SCHEMA, ['enum' => true]) : self::NULL_SCHEMA);
 
             $diagnostics[] = new Diagnostic(
                 severity: Severity::Info,
@@ -1003,7 +1003,7 @@ final readonly class OpenApi30DownlevelEmitter implements ReportingEmitter
         if (! $composes) {
             $branches = array_map(static fn (mixed $type): array => ['type' => $type], $members);
             foreach ($schema as $keyword => $value) {
-                $types = SchemaKeywords::typesOf($keyword);
+                $types = SchemaKeywords::typesOf((string) $keyword);
                 if ($types === null) {
                     continue;
                 }
@@ -1059,7 +1059,7 @@ final readonly class OpenApi30DownlevelEmitter implements ReportingEmitter
             $lone = count($kept) === 1 ? Arr::stringKeyed(is_array($kept[0]) ? $kept[0] : []) : null;
 
             if ($lone !== null && self::foldsIn($rest, $lone)) {
-                $schema = self::admitNull([...$rest, ...$lone, 'nullable' => true]);
+                $schema = self::admitNull(array_replace($rest, $lone, ['nullable' => true]));
 
                 continue;
             }
@@ -1122,13 +1122,13 @@ final readonly class OpenApi30DownlevelEmitter implements ReportingEmitter
         if (is_string($ref) && count($branch) === 1) {
             $existing = is_array($parent['allOf'] ?? null) ? array_values($parent['allOf']) : [];
 
-            return [...$parent, 'allOf' => [['$ref' => $ref], ...$existing], 'nullable' => true];
+            return array_replace($parent, ['allOf' => [['$ref' => $ref], ...$existing], 'nullable' => true]);
         }
 
         $discriminated = isset($branch['discriminator']) && (isset($branch['oneOf']) || isset($branch['anyOf']));
 
         return $discriminated && array_intersect_key($parent, $branch) === []
-            ? [...$parent, ...$branch, 'nullable' => true]
+            ? array_replace($parent, $branch, ['nullable' => true])
             : null;
     }
 

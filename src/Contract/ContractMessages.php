@@ -488,7 +488,7 @@ final class ContractMessages
         $bestMask = '';
 
         foreach ($unresolved as $template => $reference) {
-            $parsed = PathTemplate::parse($template);
+            $parsed = PathTemplate::parse((string) $template);
 
             if ($parsed->bind($path) === null) {
                 continue;

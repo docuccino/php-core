@@ -443,7 +443,7 @@ final class ResponseLinks
     {
         $located = [];
         foreach ($parameters as $name => $value) {
-            $located[count(self::locationsOf($declares, $name)) > 1 ? 'path.'.$name : $name] = $value;
+            $located[count(self::locationsOf($declares, (string) $name)) > 1 ? 'path.'.$name : $name] = $value;
         }
 
         return $located;

@@ -858,14 +858,14 @@ final class SharedErrorResponses implements DocumentTransformer
 
         $survivors = [];
         foreach ($values as $content => $value) {
-            if (! self::coveredBy($content, $value, $values, $filled)) {
+            if (! self::coveredBy((string) $content, $value, $values, $filled)) {
                 $survivors[$content] = $value;
             }
         }
 
         $out = $survivors;
         foreach ($values as $content => $value) {
-            if (! array_key_exists($content, $survivors) && ! self::coveredBy($content, $value, $survivors, $filled)) {
+            if (! array_key_exists($content, $survivors) && ! self::coveredBy((string) $content, $value, $survivors, $filled)) {
                 $out[$content] = $value;
             }
         }

@@ -28,6 +28,12 @@ final readonly class Change
         public ?ChangeSubject $subject = null,
     ) {}
 
+    /** The same change with the other verdict. */
+    public function withBreaking(bool $breaking): self
+    {
+        return new self($this->kind, $this->target, $this->id, $this->path, $breaking, $this->code, $this->fields, $this->subject);
+    }
+
     /**
      * @return array<string, mixed>
      */

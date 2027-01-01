@@ -64,7 +64,7 @@ final readonly class PackRules implements RuleTransformer
         foreach ($entry['schema'] as $keyword => $value) {
             $argument = is_array($value) ? ($value['$arg'] ?? null) : null;
             if (is_string($argument) || is_int($argument)) {
-                $value = self::argument($rule, $keyword, $argument);
+                $value = self::argument($rule, (string) $keyword, $argument);
                 if ($value === null) {
                     $this->refuse($rule, $field, $context, sprintf('%s needs %s, which could not be read as %s', $keyword, is_int($argument) ? 'parameter '.$argument : 'the argument $'.$argument, match (true) {
                         $keyword === 'enum' => 'a list of values',
@@ -100,7 +100,7 @@ final readonly class PackRules implements RuleTransformer
         }
         unset($schema['type']);
         foreach ($schema as $keyword => $value) {
-            self::narrow($field, $keyword, $value, $context);
+            self::narrow($field, (string) $keyword, $value, $context);
         }
         // The rule may check more than its schema states, so an example worked out from the schema could be refused.
         $field->proposeExample(null);
@@ -156,7 +156,7 @@ final readonly class PackRules implements RuleTransformer
     {
         if (! $field->has($keyword)) {
             foreach (is_array($value) ? self::decorated(array_values($value), $context) : [$keyword => $value] as $name => $stated) {
-                $field->set($name, $stated);
+                $field->set((string) $name, $stated);
             }
 
             return;

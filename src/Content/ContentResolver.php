@@ -202,7 +202,7 @@ final readonly class ContentResolver
 
             $rootEntries[] = [
                 'sort' => [$least, $name],
-                'node' => new NavNode(type: 'group', title: $name, children: array_map(static fn (array $child): NavNode => $child['node'], $children)),
+                'node' => new NavNode(type: 'group', title: (string) $name, children: array_map(static fn (array $child): NavNode => $child['node'], $children)),
             ];
         }
 

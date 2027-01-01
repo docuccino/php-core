@@ -60,6 +60,7 @@ final readonly class ComponentRefs
      * @param  array<string, array<string, mixed>>  $securitySchemes
      * @param  array<string, array<string, mixed>|bool>  $schemas
      * @param  array<string, array<string, mixed>>  $headers
+     * @param  array<string, array<string, mixed>>  $callbacks
      */
     private function __construct(
         private array $responses,
@@ -69,6 +70,7 @@ final readonly class ComponentRefs
         private array $securitySchemes,
         private array $schemas,
         private array $headers,
+        private array $callbacks,
         private ReferenceBudget $budget,
     ) {}
 
@@ -84,6 +86,7 @@ final readonly class ComponentRefs
             Hydrate::mapOfArrays($rest['securitySchemes'] ?? null),
             $document->components?->schemaValues() ?? [],
             Hydrate::mapOfArrays($rest['headers'] ?? null),
+            Hydrate::mapOfArrays($rest['callbacks'] ?? null),
             new ReferenceBudget($document),
         );
     }
@@ -210,6 +213,17 @@ final readonly class ComponentRefs
     }
 
     /**
+     * A callback: the path items of the calls the API makes, by the address it calls.
+     *
+     * @param  array<string, mixed>  $callback
+     * @return array{0: array<string, mixed>, 1: UnresolvedRef|null} the callback to read, and the pointer that reached none
+     */
+    public function resolveCallback(array $callback): array
+    {
+        return $this->resolveInto($callback, 'callbacks', $this->callbacks);
+    }
+
+    /**
      * A response header, which a Reference Object may stand in for as well. Unresolved it states neither
      * `required` nor a schema, so it reads as an optional header that accepts anything — a header hoisted
      * behind a pointer would report itself becoming optional, which is breaking.
@@ -288,6 +302,20 @@ final readonly class ComponentRefs
         unset($schema['$ref']);
 
         return $schema + $target;
+    }
+
+    /** Whether `$ref` names a schema this document declares. */
+    public function declaresSchema(string $ref): bool
+    {
+        $name = self::componentName($ref, 'schemas');
+
+        return $name !== null && array_key_exists($name, $this->schemas);
+    }
+
+    /** Whether `$ref` names a component schema of its own document, declared there or not. */
+    public static function namesSchema(string $ref): bool
+    {
+        return self::componentName($ref, 'schemas') !== null;
     }
 
     /**

@@ -126,7 +126,7 @@ final class WorkflowReferences
             );
         }
 
-        $known = array_keys($this->available);
+        $known = array_map(strval(...), array_keys($this->available));
         $isHere = isset($this->here[explode('.', $expression)[1]]);
 
         return self::names($known, $expression) || (! $isHere && ! $this->isWhole) ? null : new Diagnostic(

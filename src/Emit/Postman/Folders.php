@@ -76,7 +76,7 @@ final readonly class Folders
      */
     private function order(array $definitions, array $operations): array
     {
-        $declared = array_keys($definitions);
+        $declared = array_map(strval(...), array_keys($definitions));
 
         $undeclared = [];
         foreach ($operations as $operation) {

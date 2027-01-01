@@ -200,6 +200,22 @@ final class Hydrate
     }
 
     /**
+     * The scopes a requirement asks for, by scheme. A number is a place in a list, and a name only where
+     * scopes stand under it: `{"7": []}` names the scheme `7`, and `["bearer"]` names none.
+     *
+     * @param  array<array-key, mixed>  $requirement
+     * @return array<array-key, mixed>
+     */
+    public static function schemes(array $requirement): array
+    {
+        return array_is_list($requirement) ? [] : array_filter(
+            $requirement,
+            static fn (mixed $scopes, int|string $name): bool => is_string($name) || is_array($scopes),
+            ARRAY_FILTER_USE_BOTH,
+        );
+    }
+
+    /**
      * Hydrate each map member of a list through `$factory`; non-arrays dropped.
      *
      * @template T

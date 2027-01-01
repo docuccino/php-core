@@ -35,7 +35,7 @@ final class PathOperations
         $out = [];
 
         foreach ($item->operations as $method => $operation) {
-            $out[] = [strtoupper($method), strtoupper($method), $operation];
+            $out[] = [strtoupper((string) $method), strtoupper((string) $method), $operation];
         }
 
         foreach (self::customIn($item->rest) as [$method, $operation]) {

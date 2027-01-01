@@ -405,6 +405,12 @@ it('keeps the subschema keyword set in one place, so no reader can carry a stale
         // Which keyword holds what a list and what a map holds, and which say a container has members of its
         // own. That is four keywords by name and not the set of any position.
         'core/src/Extensions/Schema/ClosedList.php::closed',
+        // Which keywords say what an object may have beyond its `properties`, which is what decides whether a
+        // member that left is still accepted. Not the set of any position: `properties` itself is absent.
+        'core/src/Diff/SchemaComparator.php::MEMBER_KEYWORDS',
+        // Where the pointer of a position can stand: the position itself or a composition of one. `prefixItems`
+        // is a list of schemas as well and holds no such pointer.
+        'core/src/Diff/SchemaComparator.php::pointerToNothing',
     ];
 
     $positioned = [

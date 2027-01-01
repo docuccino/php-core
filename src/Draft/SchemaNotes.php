@@ -105,7 +105,7 @@ final class SchemaNotes
                 continue;
             }
 
-            $schema[$keyword] = match (SchemaKeywords::positionOf($keyword)) {
+            $schema[$keyword] = match (SchemaKeywords::positionOf((string) $keyword)) {
                 SchemaKeywords::POSITION_SCHEMA => self::renderedNode($value),
                 SchemaKeywords::POSITION_SCHEMA_MAP, SchemaKeywords::POSITION_SCHEMA_LIST => array_map(self::renderedNode(...), $value),
                 default => $value,

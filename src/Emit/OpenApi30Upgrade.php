@@ -252,7 +252,7 @@ final class OpenApi30Upgrade
                 continue;
             }
 
-            $child = JsonPointer::child($pointer, $member);
+            $child = JsonPointer::child($pointer, (string) $member);
 
             $node[$member] = match ($shape) {
                 self::ONE => $this->walkObject($childKind, Arr::stringKeyed($value), $child, $diagnostics),
@@ -507,7 +507,7 @@ final class OpenApi30Upgrade
         }
 
         if ($nullable === true && (! $this->respell || ($this->for30 && ! array_key_exists('type', $schema)))) {
-            return self::measured([...$schema, 'nullable' => true], $heights, $height);
+            return self::measured(array_replace($schema, ['nullable' => true]), $heights, $height);
         }
 
         if ($nullable === true && ! array_key_exists('type', $schema)) {
@@ -603,7 +603,7 @@ final class OpenApi30Upgrade
 
         $height = 1 + max([0, ...array_values(array_intersect_key($heights, $whole)), max($wrapper, 2)]);
 
-        return [...$whole, 'anyOf' => [$branch, ['type' => 'null']]];
+        return array_replace($whole, ['anyOf' => [$branch, ['type' => 'null']]]);
     }
 
     /**

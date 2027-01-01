@@ -50,8 +50,8 @@ final readonly class PackResolver
             foreach ($claims as $key => [$pack, $entry]) {
                 $problem = match ($slot) {
                     'constraints' => $this->constraintProblem($pack, (string) $key, $entry),
-                    'errors' => $this->reserved($pack, $slot, $key, 'exception') ?? $this->errorProblem($pack, $key),
-                    'middleware' => $this->reserved($pack, $slot, $key, 'middleware') ?? $this->middlewareProblem($pack, $key, $entry),
+                    'errors' => $this->reserved($pack, $slot, (string) $key, 'exception') ?? $this->errorProblem($pack, (string) $key),
+                    'middleware' => $this->reserved($pack, $slot, (string) $key, 'middleware') ?? $this->middlewareProblem($pack, (string) $key, $entry),
                 };
                 if ($problem === null) {
                     continue;

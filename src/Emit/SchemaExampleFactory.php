@@ -288,7 +288,7 @@ final readonly class SchemaExampleFactory
 
                 // Objects compose; a scalar branch simply replaces what came before it.
                 if (is_array($value[0]) || $value[0] instanceof stdClass) {
-                    $merged = array_merge($merged, (array) $value[0]);
+                    $merged = array_replace($merged, (array) $value[0]);
 
                     continue;
                 }
@@ -564,7 +564,7 @@ final readonly class SchemaExampleFactory
         $decided = true;
 
         foreach (Arr::stringKeyed($subschema) as $keyword => $constraint) {
-            $verdict = $this->keyword($keyword, $constraint, $value);
+            $verdict = $this->keyword((string) $keyword, $constraint, $value);
 
             if ($verdict === false) {
                 return false;

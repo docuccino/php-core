@@ -189,7 +189,7 @@ final readonly class ReferencePositions
         foreach ($encodings as $at => $encoding) {
             if ($encoding instanceof stdClass) {
                 $this->map($encoding->headers ?? null, $at.'/headers', 'header');
-                $this->encodings($encoding, $at);
+                $this->encodings($encoding, (string) $at);
             }
         }
     }

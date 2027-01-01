@@ -22,7 +22,7 @@ use Docuccino\Core\Support\Hydrate;
 final readonly class SecurityRequirements
 {
     /**
-     * @param  array<string, true>  $names
+     * @param  array<array-key, true>  $names
      */
     private function __construct(private array $names) {}
 
@@ -41,7 +41,7 @@ final readonly class SecurityRequirements
 
     /**
      * @param  array<array-key, mixed>  $node
-     * @param  array<string, true>  $out
+     * @param  array<array-key, true>  $out
      */
     private static function collect(array $node, array &$out): void
     {
@@ -66,7 +66,7 @@ final readonly class SecurityRequirements
      * model keeps verbatim — a callback, a path item under `components`.
      *
      * @param  array<array-key, mixed>  $requirements
-     * @param  array<string, true>  $out
+     * @param  array<array-key, true>  $out
      */
     private static function namesIn(array $requirements, array &$out): void
     {
@@ -75,12 +75,8 @@ final readonly class SecurityRequirements
                 $out[$key] = true;
             }
 
-            if (! is_array($requirement)) {
-                continue;
-            }
-
-            foreach (array_keys($requirement) as $name) {
-                if (is_string($name) && $name !== '') {
+            foreach (array_keys(is_array($requirement) ? Hydrate::schemes($requirement) : []) as $name) {
+                if ($name !== '') {
                     $out[$name] = true;
                 }
             }

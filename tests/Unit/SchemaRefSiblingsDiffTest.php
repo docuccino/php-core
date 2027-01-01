@@ -90,8 +90,8 @@ it('reads the component a pointer with a sibling no longer names, so a response 
 
     expect(refSiblingsChanges(refSiblingsDiff($keeper + $capped, $owner + $capped)))->toBe([
         'GET breaking schema.property-removed owner.properties.since',
+        'GET breaking schema.required-removed owner.required',
         'GET schema.ref-changed owner.$ref',
-        'GET schema.required-removed owner.required',
         'PUT schema.property-removed owner.properties.since',
         'PUT schema.ref-changed owner.$ref',
         'PUT schema.required-removed owner.required',

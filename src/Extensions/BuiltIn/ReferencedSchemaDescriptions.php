@@ -73,7 +73,7 @@ final class ReferencedSchemaDescriptions implements DocumentTransformer
 
                 $body = self::body($doc, $response);
                 foreach ($said as $mediaType => $sentences) {
-                    $name = self::schemaNamed($body, $mediaType);
+                    $name = self::schemaNamed($body, (string) $mediaType);
                     if ($name === null) {
                         continue;
                     }
@@ -103,7 +103,7 @@ final class ReferencedSchemaDescriptions implements DocumentTransformer
                 continue;
             }
 
-            $diagnostics[] = self::conflict($name, $sentences);
+            $diagnostics[] = self::conflict((string) $name, $sentences);
         }
 
         return [$doc, $diagnostics];

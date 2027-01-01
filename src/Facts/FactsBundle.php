@@ -173,7 +173,7 @@ final class FactsBundle
         foreach ($this->operations as $method => $paths) {
             foreach ($paths as $path => $hosts) {
                 foreach ($hosts as $host => $operation) {
-                    if ($operation !== null && str_starts_with($path, '/')) {
+                    if ($operation !== null && str_starts_with((string) $path, '/')) {
                         $operations["{$method} {$path}\0{$host}"] = ['method' => $method, 'path' => $path, 'host' => $host === '' ? null : (string) $host, 'name' => $operation['name'], 'route' => $operation['route'], 'facts' => array_values($operation['facts'])];
                     }
                 }
@@ -369,7 +369,7 @@ final class FactsBundle
             foreach ($fact->schemas() as $part => $schema) {
                 // An extension may write a reference to nothing, which is published as in a normal build. One to a
                 // type the bundle does have is lost with it.
-                $schemas[self::partOf($at, $part)] = $fact instanceof OpenApiFact
+                $schemas[self::partOf($at, (string) $part)] = $fact instanceof OpenApiFact
                     ? ['allOf' => array_map(static fn (string $key): array => ['$ref' => TypeReferences::to($key)], array_filter(ComponentNames::referenced($schema), fn (string $key): bool => isset($this->sent[TypeReferences::to($key)])))]
                     : $schema;
             }

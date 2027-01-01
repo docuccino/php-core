@@ -569,7 +569,8 @@ final readonly class DocumentConfig
 
             $requirement = [];
             foreach (is_array($item) ? $item : [$item] as $name => $scopes) {
-                if (is_string($name)) {
+                // A name that is a number still has its scopes.
+                if (is_string($name) || is_array($scopes)) {
                     $requirement[$name] = (array) $scopes;
                 } else {
                     $requirement[is_string($scopes) ? $scopes : get_debug_type($scopes)] = [];

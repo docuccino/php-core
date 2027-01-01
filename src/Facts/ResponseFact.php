@@ -146,7 +146,7 @@ final readonly class ResponseFact implements TypedFact
             return;
         }
         foreach ($schema as $keyword => $value) {
-            $content->set($keyword, $value, $this->by);
+            $content->set((string) $keyword, $value, $this->by);
         }
     }
 

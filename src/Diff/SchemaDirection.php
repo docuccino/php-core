@@ -4,35 +4,45 @@ declare(strict_types=1);
 
 namespace Docuccino\Core\Diff;
 
+use Docuccino\Core\Document\DocumentGraph;
 use Docuccino\Core\Document\UirDocument;
 
 /**
- * Which side of the wire each `components.schemas` entry serves. A name reached only from writer
- * positions — operation and path-item `parameters`, `requestBody`, `components.parameters`,
- * `components.requestBodies` — is request-only. Everything else counts as read: response bodies
- * and headers, webhooks and callbacks (payloads the API consumer RECEIVES, whichever HTTP role
- * they play), and any mention the walk can't place. Both sets close transitively through the
- * schemas they reach, so ambiguity only ever widens the response set, never the request one.
+ * Which side of the wire each `components.schemas` entry serves. A client sends the parameters and the body of an
+ * operation under `paths`, and what it answers a webhook or a callback with; it reads the rest. A shared component is on
+ * the side of whatever refers to it, and one that nothing refers to on the side its section is mostly for. What the walk
+ * can't place counts as read. Both sets close transitively through the schemas they reach.
  *
  * @internal
  */
-final readonly class SchemaDirection
+final class SchemaDirection
 {
-    /**
-     * @param  array<string, true>  $request
-     * @param  array<string, true>  $response
-     */
-    private function __construct(private array $request, private array $response) {}
+    /** @var array<array-key, true> */
+    private array $request = [];
 
-    public static function of(UirDocument $document): self
+    /** @var array<array-key, true> */
+    private array $response = [];
+
+    /** @var array<string, true> the components followed, each with the side it was followed for */
+    private array $followed = [];
+
+    /** @param  array<array-key, mixed>  $components */
+    private function __construct(private readonly array $components) {}
+
+    public static function of(UirDocument $document, SchemaReachability $reachability): self
     {
-        $schemas = SchemaReachability::schemaArrays($document);
-        [$requestRoots, $responseRoots] = self::roots($document);
+        $data = $document->toArray();
+        $direction = new self(is_array($data['components'] ?? null) ? $data['components'] : []);
+        $direction->placePathItems($data['paths'] ?? null, received: false);
+        $direction->placePathItems($data['webhooks'] ?? null, received: true);
+        $direction->placeUnreferenced();
+        unset($data['paths'], $data['webhooks'], $data['components']);
+        $direction->place($data, sent: false);
 
-        return new self(
-            SchemaReachability::close($requestRoots, $schemas),
-            SchemaReachability::close($responseRoots, $schemas),
-        );
+        $direction->request = $reachability->from($direction->request);
+        $direction->response = $reachability->from($direction->response);
+
+        return $direction;
     }
 
     /**
@@ -44,61 +54,94 @@ final readonly class SchemaDirection
         return isset($this->request[$name]) && ! isset($this->response[$name]);
     }
 
-    /**
-     * Splits the document into writer positions and the rest. Writer subtrees are CUT from the
-     * remainder before it is scanned, so a name appearing on both sides keeps both memberships
-     * while one named only where a client writes stays out of the response set.
-     *
-     * @return array{0: array<string, true>, 1: array<string, true>}
-     */
-    private static function roots(UirDocument $document): array
+    /** Reached from a writer position, whatever else reaches it. */
+    public function written(string $name): bool
     {
-        $data = $document->toArray();
-        $writer = [];
+        return isset($this->request[$name]);
+    }
 
-        $components = is_array($data['components'] ?? null) ? $data['components'] : [];
-        foreach (['parameters', 'requestBodies'] as $section) {
-            if (is_array($components[$section] ?? null)) {
-                $writer[] = $components[$section];
+    /** @param  bool  $received  whether the API makes these calls and a client answers them */
+    private function placePathItems(mixed $items, bool $received): void
+    {
+        foreach (is_array($items) ? $items : [] as $item) {
+            $item = is_array($item) ? $this->opened($item, $received ? 'received' : 'called') : null;
+            if ($item === null) {
+                continue;
             }
-            unset($components[$section]);
-        }
-        unset($components['schemas']);
-        $data['components'] = $components;
 
-        // Only `paths` carries writer positions; a webhook's parameters and body are read.
-        if (is_array($data['paths'] ?? null)) {
-            foreach ($data['paths'] as $path => $item) {
-                if (is_array($item)) {
-                    $data['paths'][$path] = self::cutWriterPositions($item, $writer);
+            $this->place($item['parameters'] ?? null, ! $received);
+            unset($item['parameters']);
+
+            $this->place(PathOperations::rewritten($item, function (array $operation) use ($received): array {
+                $this->place([$operation['parameters'] ?? null, $operation['requestBody'] ?? null], ! $received);
+                $this->place($operation['responses'] ?? null, $received);
+                foreach (is_array($operation['callbacks'] ?? null) ? $operation['callbacks'] : [] as $callback) {
+                    $this->placePathItems(is_array($callback) ? $this->opened($callback, 'received') : null, received: true);
                 }
-            }
-        }
 
-        return [SchemaReachability::namesIn($writer), SchemaReachability::namesIn($data)];
+                return array_diff_key($operation, ['parameters' => true, 'requestBody' => true, 'responses' => true, 'callbacks' => true]);
+            }), sent: false);
+        }
     }
 
     /**
-     * @param  array<array-key, mixed>  $item
-     * @param  list<array<array-key, mixed>>  $writer
-     * @return array<array-key, mixed>
+     * Puts every schema $node names on one side, and those of each component it points at.
      */
-    private static function cutWriterPositions(array $item, array &$writer): array
+    private function place(mixed $node, bool $sent): void
     {
-        if (is_array($item['parameters'] ?? null)) {
-            $writer[] = $item['parameters'];
-            unset($item['parameters']);
+        if (! is_array($node)) {
+            return;
         }
 
-        return PathOperations::rewritten($item, static function (array $operation) use (&$writer): array {
-            foreach (['parameters', 'requestBody'] as $position) {
-                if (is_array($operation[$position] ?? null)) {
-                    $writer[] = $operation[$position];
-                    unset($operation[$position]);
+        [$names, $pointers] = SchemaReachability::mentionsIn($node);
+        if ($sent) {
+            $this->request += $names;
+        } else {
+            $this->response += $names;
+        }
+
+        foreach (array_keys($pointers) as $pointer) {
+            if (DocumentGraph::componentParts($pointer) !== null) {
+                $this->place($this->opened(['$ref' => $pointer], $sent ? 'sent' : 'read'), $sent);
+            }
+        }
+    }
+
+    /**
+     * What a node is, through its pointer if it is one: null where that leads nowhere, or was followed before.
+     *
+     * @param  array<array-key, mixed>  $node
+     * @return array<array-key, mixed>|null
+     */
+    private function opened(array $node, string $side): ?array
+    {
+        $pointer = $node['$ref'] ?? null;
+        $parts = is_string($pointer) ? DocumentGraph::componentParts($pointer) : null;
+        if ($parts === null) {
+            return $node;
+        }
+
+        $at = $parts[0]."\0".$parts[1]."\0";
+        if (isset($this->followed[$at.$side])) {
+            return null;
+        }
+        $this->followed[$at] = $this->followed[$at.$side] = true;
+
+        $section = $this->components[$parts[0]] ?? null;
+        $component = is_array($section) ? $section[$parts[1]] ?? null : null;
+
+        return is_array($component) ? $component : null;
+    }
+
+    private function placeUnreferenced(): void
+    {
+        $followed = $this->followed;
+        foreach ($this->components as $section => $components) {
+            foreach ($section !== 'schemas' && is_array($components) ? $components : [] as $name => $component) {
+                if (! isset($followed[$section."\0".$name."\0"])) {
+                    $this->place([$component], in_array($section, ['parameters', 'requestBodies'], true));
                 }
             }
-
-            return $operation;
-        });
+        }
     }
 }

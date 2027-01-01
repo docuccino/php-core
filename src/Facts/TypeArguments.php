@@ -179,11 +179,11 @@ final class TypeArguments
         $isKnown = $isKnown && array_intersect_key($schema, FieldReader::SAYS_WHAT_IT_TAKES) !== [];
         $counted = [];
         foreach (Arr::stringKeyed($schema) as $keyword => $value) {
-            if (in_array($keyword, self::SAID_BESIDE, true) || str_starts_with($keyword, 'x-')) {
+            if (in_array($keyword, self::SAID_BESIDE, true) || str_starts_with((string) $keyword, 'x-')) {
                 continue;
             }
 
-            $position = SchemaKeywords::positionOf($keyword);
+            $position = SchemaKeywords::positionOf((string) $keyword);
             $counted[$keyword] = match (true) {
                 $keyword === '$ref' && is_string($value) => $this->id($value, $isKnown),
                 $position === null && in_array($keyword, ['required', 'enum'], true) && is_array($value) => self::sorted($value),

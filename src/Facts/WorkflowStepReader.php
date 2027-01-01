@@ -61,7 +61,7 @@ final class WorkflowStepReader
 
             return null;
         }
-        $reader->reportUnread($sent, ['workflow', ...array_keys($step)], $at);
+        $reader->reportUnread($sent, ['workflow', ...array_map(strval(...), array_keys($step))], $at);
 
         return ['workflow' => $workflow, 'step' => $step];
     }

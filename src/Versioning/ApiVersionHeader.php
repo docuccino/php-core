@@ -99,7 +99,7 @@ final readonly class ApiVersionHeader
         $components = is_array($doc['components'] ?? null) ? Arr::stringKeyed($doc['components']) : [];
         $bucket = is_array($components[self::PARAMETERS] ?? null) ? Arr::stringKeyed($components[self::PARAMETERS]) : [];
 
-        [$component, $collision] = self::componentName($name, array_keys($bucket));
+        [$component, $collision] = self::componentName($name, array_map(strval(...), array_keys($bucket)));
 
         $declared = false;
         foreach ($paths as $path => $item) {

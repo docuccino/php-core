@@ -424,7 +424,8 @@ it('classifies each composition and conditional keyword in both directions', fun
         ['schema.type-narrowed!'], ['schema.type-narrowed!'],
     ],
     // `dependentRequired` narrows what a request accepts exactly as `required` does, and is reported
-    // the same way — a report rather than a verdict on the response side.
+    // the same way. On a response the promise is the reader's: one more is safe, one fewer is a member it
+    // may now find missing.
     'dependentRequired: dependency added' => [
         ['type' => 'object'],
         ['type' => 'object', 'dependentRequired' => ['a' => ['b']]],
@@ -433,13 +434,13 @@ it('classifies each composition and conditional keyword in both directions', fun
     'dependentRequired: dependency removed' => [
         ['type' => 'object', 'dependentRequired' => ['a' => ['b']]],
         ['type' => 'object'],
-        ['schema.dependent-required-removed'], ['schema.dependent-required-removed'],
+        ['schema.dependent-required-removed'], ['schema.dependent-required-removed!'],
     ],
     'dependentRequired: one swapped for another' => [
         ['dependentRequired' => ['a' => ['b']]],
         ['dependentRequired' => ['a' => ['c']]],
         ['schema.dependent-required-added!', 'schema.dependent-required-removed'],
-        ['schema.dependent-required-added', 'schema.dependent-required-removed'],
+        ['schema.dependent-required-added', 'schema.dependent-required-removed!'],
     ],
     // A `$defs` member is a STORE rather than an assertion: its polarity is whatever the `$ref`s
     // naming it are worth, which this comparison does not resolve — so arriving is nothing and leaving
@@ -767,11 +768,9 @@ it('answers the presence direction for every member kind there is, at the keywor
         // A definition arriving moves nothing — nothing could name it — while one leaving may dangle a
         // `$ref` this comparison does not resolve, which is a direction it cannot compute.
         SchemaMember::Store->value => ['request' => [RefinementMove::Unchanged, RefinementMove::Incomparable], 'response' => [RefinementMove::Unchanged, RefinementMove::Incomparable]],
-        // The one audience-relative row: a `dependentRequired` entry is an obligation on a WRITER, so a
-        // request reads it as `required` does and a response — no writer, usage context unknown — reads
-        // it as moving nothing. That keeps the judgment call `schema.required-added` makes in ONE place
-        // instead of adding a second verdict rule beside the shared one.
-        SchemaMember::Required->value => ['request' => [RefinementMove::Narrowed, RefinementMove::Widened], 'response' => [RefinementMove::Unchanged, RefinementMove::Unchanged]],
+        // The one audience-relative row, read as `required` is: an entry arriving on a response promises
+        // a reader more and moves nothing, while one leaving takes back a member it was promised.
+        SchemaMember::Required->value => ['request' => [RefinementMove::Narrowed, RefinementMove::Widened], 'response' => [RefinementMove::Unchanged, RefinementMove::Widened]],
         // `contains` holds one subschema and `properties` has a comparison of its own, so neither has
         // members reaching here; an EMPTY position's members fall out of the keyword comparison.
         SchemaMember::Bounded->value => ['request' => [RefinementMove::Incomparable, RefinementMove::Incomparable], 'response' => [RefinementMove::Incomparable, RefinementMove::Incomparable]],

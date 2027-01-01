@@ -25,8 +25,9 @@ use Docuccino\Core\Draft\SchemaKeywords;
  * that direction earns. The four corrected paths are what it catches today; its job is the fifth.
  *
  * Three readings deliberately never reach here, each stated where it is made: `required` and `format`
- * are obligations on a writer, `properties` members are fields a consumer reads rather than constraints,
- * and `$id`/`$anchor`/`$schema` have no computed direction at all.
+ * part from the rule where one arrives on a response, `properties` members are fields a consumer reads
+ * rather than constraints, and `$id`/`$anchor`/`$schema` have no computed direction at all. What every
+ * change is worth, those included, is `SchemaVerdictTableTest`'s.
  */
 
 /**
@@ -331,10 +332,10 @@ function verdictOwnComparisons(): array
         // Compared opaquely, by target string: the component a `$ref` names carries its own diff, so
         // there is no direction here for a verdict to be applied to.
         '$ref' => 'compares opaquely by target string',
-        // Obligations on a WRITER, so each gates a request and is a report on a response — the two
-        // documented exceptions to the shared rule rather than paths that compute a direction.
-        'required' => 'is an obligation on a writer, not a direction',
-        'format' => 'is an obligation on a writer, not a direction',
+        // Each narrows a response safely when it arrives, which is the one answer the shared rule does
+        // not give. `SchemaVerdictTableTest` states both in both directions.
+        'required' => 'arriving is safe on a response',
+        'format' => 'arriving is safe on a response',
         // A subschema, so its direction is the position table's and the probes above already reach it
         // through `SchemaPolarity`.
         'contentSchema' => 'is a subschema, read through the position table',

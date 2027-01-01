@@ -227,6 +227,7 @@ final class PatchGuard
         $groups = [];
 
         foreach ($this->fields as $field => $state) {
+            $field = (string) $field;
             $key = $state->winner->recordKey();
 
             if (! isset($groups[$key])) {
@@ -244,6 +245,7 @@ final class PatchGuard
         }
 
         foreach ($also as $field => $contributors) {
+            $field = (string) $field;
             foreach (is_array($contributors) ? $contributors : [$contributors] as $by) {
                 $key = $by->recordKey();
                 $groups[$key] ??= ['contribution' => $by, 'fields' => [], 'overrode' => []];

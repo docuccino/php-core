@@ -36,12 +36,10 @@ use stdClass;
  *
  * Every DIRECTION this class computes — a type, an enum, a constraint, a bound, a branch, a tag, a
  * null — is turned into a verdict by one rule, stated in full at {@see verdict()} and nowhere else,
- * because it was written out in nine places and five of them drifted. Two readings sit outside that
- * rule and each says so where it is made: `required` added is breaking on a request and a report on a
- * response — usage context unknown, a judgment call rather than an oversight — and `format` added or
- * changed reads the same way, both being obligations on a WRITER. `properties` is the third, one level
- * up: a member there is a field a consumer reads rather than a constraint on one, so a property added
- * is safe and a property removed gates a response.
+ * because it was written out in nine places and five of them drifted. Three readings part from it, each
+ * where a member is a promise to a READER: a member newly `required` and a `format` arriving are safe on
+ * a response, and `properties` reads a member as a field rather than a constraint. What every change is
+ * worth on each side is the table in docs/design/uir-and-extensions.md §1 "The verdict table".
  *
  * An ANNOTATION keyword is the one class of edit that is never any of the above: it says what a value
  * means and nothing about what it may be, so a change to one is reported — a reviewer asking what moved
@@ -94,6 +92,11 @@ use stdClass;
  */
 final class SchemaComparator
 {
+    private const string ALWAYS_INVALID = 'schema.always-invalid-';
+
+    /** The keywords saying which members an object may have, beside `properties`. */
+    private const array MEMBER_KEYWORDS = ['additionalProperties', 'patternProperties', 'unevaluatedProperties'];
+
     /**
      * The pointer pairs open on the current descent path, keyed by the two `$ref`s being resolved. Held
      * on the instance because {@see compare()} makes a fresh one per walk and the descent beneath it is
@@ -218,6 +221,12 @@ final class SchemaComparator
             }
         }
 
+        $unread = $this->pointerToNothing($old, $new, $path, $id);
+
+        if ($unread !== null) {
+            return [$unread];
+        }
+
         $wasNothing = $old === false;
         $isNothing = $new === false;
 
@@ -226,12 +235,11 @@ final class SchemaComparator
             return $isNothing ? [] : $this->compareKeywords(self::asSchema($old), self::asSchema($new), $path, $id, $request);
         }
 
-        // Breaking on BOTH sides when it arrives: a request now rejects every value a writer used to
-        // send, and a response can no longer carry the value a reader was reading. Going is the exact
-        // inverse — nothing was valid, now something is — and widens like any dropped constraint.
-        return [$isNothing
-            ? $this->change(ChangeKind::Changed, $id, $path, true, 'schema.always-invalid-added', null, null, null)
-            : $this->change(ChangeKind::Changed, $id, $path, false, 'schema.always-invalid-removed', null, null, null)];
+        // Arriving is the tightest narrowing there is. Going is its inverse, and widens like any dropped
+        // constraint; {@see tolerated()} is the one reading of it that a response can shrug off.
+        [$breaking] = self::verdict($isNothing ? RefinementMove::Narrowed : RefinementMove::Widened, $request);
+
+        return [$this->change(ChangeKind::Changed, $id, $path, $breaking, self::ALWAYS_INVALID.($isNothing ? 'added' : 'removed'), null, null, null)];
     }
 
     /**
@@ -257,7 +265,8 @@ final class SchemaComparator
         $oldRef = is_array($old) ? Hydrate::stringOrNull($old['$ref'] ?? null) : null;
         $newRef = is_array($new) ? Hydrate::stringOrNull($new['$ref'] ?? null) : null;
 
-        if ($oldRef === $newRef) {
+        // Two pointers of which one leads nowhere are compared by name alone: there is one shape, and no other.
+        if ($oldRef === $newRef || ($oldRef !== null && $newRef !== null && $this->oldRefs->declaresSchema($oldRef) !== $this->newRefs->declaresSchema($newRef))) {
             return null;
         }
 
@@ -277,7 +286,7 @@ final class SchemaComparator
         }
 
         $moved = $oldRef !== null && $newRef !== null
-            ? [$this->change(ChangeKind::Changed, $id, $path.'.$ref', false, 'schema.ref-changed', '$ref', $oldRef, $newRef)]
+            ? [$this->refMove($oldRef, $newRef, $path, $id)]
             : [];
 
         return [$oldBody ?? $old, $newBody ?? $new, $pair, $moved];
@@ -436,6 +445,8 @@ final class SchemaComparator
         $nullable = null;
 
         foreach ($map as $member => $value) {
+            $member = (string) $member;
+
             if (ComponentRefs::isAside($member)) {
                 continue;
             }
@@ -716,6 +727,30 @@ final class SchemaComparator
     }
 
     /**
+     * A schema written out on one side and a pointer that can't be read on the other. Compared as written, the pointer
+     * would pass for a schema that accepts anything.
+     */
+    private function pointerToNothing(mixed $old, mixed $new, string $path, string $id): ?Change
+    {
+        // Whatever holds a pointer is the same on both sides of nearly every position, and need not be read.
+        $holders = ['$ref' => true, 'allOf' => true, 'anyOf' => true, 'oneOf' => true];
+        if (is_array($old) && is_array($new) && array_intersect_key($old, $holders) === array_intersect_key($new, $holders)) {
+            return null;
+        }
+
+        $oldRef = self::refKey($old);
+        $newRef = self::refKey($new);
+
+        $unread = match (true) {
+            $this->oldRefs === null || $this->newRefs === null || ($oldRef === null) === ($newRef === null) => false,
+            $oldRef !== null => ! $this->oldRefs->declaresSchema($oldRef),
+            default => ! $this->newRefs->declaresSchema((string) $newRef),
+        };
+
+        return $unread ? $this->refMove($oldRef, $newRef, $path, $id) : null;
+    }
+
+    /**
      * The pointer move at a position {@see resolvePointers()} declined to read through — a pair already
      * open, or one neither side will follow. Where it did read through, the move travels with the
      * resolution and the bodies handed back carry no `$ref`, so this reports nothing twice.
@@ -730,8 +765,21 @@ final class SchemaComparator
         $newRef = Hydrate::stringOrNull($new['$ref'] ?? null);
 
         if ($oldRef !== null && $newRef !== null && $oldRef !== $newRef) {
-            $changes[] = $this->change(ChangeKind::Changed, $id, $path.'.$ref', false, 'schema.ref-changed', '$ref', $oldRef, $newRef);
+            $changes[] = $this->refMove($oldRef, $newRef, $path, $id);
         }
+    }
+
+    /**
+     * A pointer moved from one name to another. The name itself moves no contract, and the two shapes are
+     * compared beside it, so this gates only where a shape cannot be read: what moved is then unknown. An
+     * old name its own document never declared is a broken pointer repaired.
+     */
+    private function refMove(?string $oldRef, ?string $newRef, string $path, string $id): Change
+    {
+        $unread = $this->oldRefs !== null && $this->newRefs !== null
+            && (($newRef !== null && ! $this->newRefs->declaresSchema($newRef)) || ($oldRef !== null && ! ComponentRefs::namesSchema($oldRef)));
+
+        return $this->change(ChangeKind::Changed, $id, $path.'.$ref', $unread, 'schema.ref-changed', '$ref', $oldRef, $newRef);
     }
 
     /**
@@ -777,8 +825,8 @@ final class SchemaComparator
      */
     private function compareType(array $old, array $new, string $path, string $id, bool $request, array &$changes): void
     {
-        $oldSet = self::typeSet($old);
-        $newSet = self::typeSet($new);
+        $oldSet = self::withoutRedundantInteger(self::typeSet($old));
+        $newSet = self::withoutRedundantInteger(self::typeSet($new));
 
         if ($oldSet === $newSet) {
             return;
@@ -843,9 +891,13 @@ final class SchemaComparator
             return;
         }
 
-        // On a request, a format added or changed tightens what the API accepts. Removing one
-        // widens; on a response format is only descriptive.
-        $breaking = $request && $newFormat !== null;
+        // A format is what a generated client types the value as. One arriving narrows, which a reader
+        // still understands; one leaving widens; and two formats have no order.
+        [$breaking] = match (true) {
+            $oldFormat === null => [$request],
+            $newFormat === null => self::verdict(RefinementMove::Widened, $request),
+            default => self::verdict(RefinementMove::Incomparable, $request),
+        };
 
         $changes[] = $this->change(ChangeKind::Changed, $id, $path.'.format', $breaking, 'schema.format-changed', 'format', $oldFormat, $newFormat);
     }
@@ -902,6 +954,10 @@ final class SchemaComparator
     }
 
     /**
+     * A member newly required refuses what a writer used to send and only promises a reader more; one no
+     * longer required is the reverse, a member a reader relied on and may now find missing. A `readOnly`
+     * member is never sent and a `writeOnly` one never comes back, so neither binds that side.
+     *
      * @param  array<string, mixed>  $old
      * @param  array<string, mixed>  $new
      * @param  list<Change>  $changes
@@ -915,12 +971,31 @@ final class SchemaComparator
         $removed = array_values(array_diff($oldRequired, $newRequired));
 
         if ($added !== []) {
-            $changes[] = $this->change(ChangeKind::Changed, $id, $path.'.required', $request, 'schema.required-added', 'required', $oldRequired, $newRequired);
+            $changes[] = $this->change(ChangeKind::Changed, $id, $path.'.required', $request && self::anyWithout('readOnly', $added, $new), 'schema.required-added', 'required', $oldRequired, $newRequired);
         }
 
         if ($removed !== []) {
-            $changes[] = $this->change(ChangeKind::Changed, $id, $path.'.required', false, 'schema.required-removed', 'required', $oldRequired, $newRequired);
+            $changes[] = $this->change(ChangeKind::Changed, $id, $path.'.required', ! $request && self::anyWithout('writeOnly', $removed, $old), 'schema.required-removed', 'required', $oldRequired, $newRequired);
         }
+    }
+
+    /**
+     * Whether any of the members is declared without `$keyword: true`.
+     *
+     * @param  list<string>  $members
+     * @param  array<string, mixed>  $schema
+     */
+    private static function anyWithout(string $keyword, array $members, array $schema): bool
+    {
+        $properties = self::properties($schema);
+
+        foreach ($members as $member) {
+            if ((Hydrate::mapOrNull($properties[$member] ?? null)[$keyword] ?? null) !== true) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -1015,7 +1090,7 @@ final class SchemaComparator
                 $child.'.'.$member,
                 $breaking,
                 'schema.discriminator-'.$suffix,
-                $member,
+                (string) $member,
                 $move['old'],
                 $move['new'],
             );
@@ -1110,7 +1185,7 @@ final class SchemaComparator
             // is a constraint changing rather than a property changing, and never the `property-added`
             // a consumer can start reading. Reported as the narrowing it is, at either end.
             if ($oldProperty === false || $newProperty === false) {
-                foreach ($this->compareSubschema($oldProperty, $newProperty, $propPath, $id, $request) as $child) {
+                foreach (self::tolerated($this->compareSubschema($oldProperty, $newProperty, $propPath, $id, $request), $propPath) as $child) {
                     $changes[] = $child;
                 }
 
@@ -1120,9 +1195,9 @@ final class SchemaComparator
             // `array_key_exists`, not `isset`: a property declared null publishes as the empty schema,
             // and reading it as a missing member reported the property removed when it was still there.
             if (! array_key_exists($name, $newProps)) {
-                // Losing a response property breaks whoever read it; on a request the client
-                // just stops sending it.
-                $changes[] = $this->change(ChangeKind::Removed, $id, $propPath, ! $request, 'schema.property-removed', null, null, null);
+                // Losing a response property breaks whoever read it. On a request a client may go on
+                // sending it, unless the schema now refuses a member it does not declare.
+                $changes[] = $this->change(ChangeKind::Removed, $id, $propPath, ! $request || self::refusesUndeclared($new), 'schema.property-removed', null, null, null);
 
                 continue;
             }
@@ -1137,6 +1212,30 @@ final class SchemaComparator
                 $changes[] = $child;
             }
         }
+    }
+
+    /**
+     * Whether an object of `$schema` may hold only the members it declares.
+     *
+     * @param  array<string, mixed>  $schema
+     */
+    private static function refusesUndeclared(array $schema): bool
+    {
+        return ($schema['additionalProperties'] ?? null) === false || ($schema['unevaluatedProperties'] ?? null) === false;
+    }
+
+    /**
+     * A member that was forbidden and may now appear is what a property added is: one more member, which
+     * a reader passes over. So that one widening, at the member's own position, gates neither side.
+     *
+     * @param  list<Change>  $changes
+     * @return list<Change>
+     */
+    private static function tolerated(array $changes, string $path): array
+    {
+        return array_map(static fn (Change $change): Change => $change->path === $path && $change->code === self::ALWAYS_INVALID.'removed'
+            ? $change->withBreaking(false)
+            : $change, $changes);
     }
 
     /**
@@ -1193,7 +1292,9 @@ final class SchemaComparator
             return;
         }
 
-        foreach ($this->reclassified($this->compareSubschema($old[$keyword] ?? null, $new[$keyword] ?? null, $child, $id, $request), $rule) as $change) {
+        $found = $this->compareSubschema($old[$keyword] ?? null, $new[$keyword] ?? null, $child, $id, $request);
+
+        foreach ($this->reclassified(in_array($keyword, self::MEMBER_KEYWORDS, true) ? self::tolerated($found, $child) : $found, $rule) as $change) {
             $changes[] = $change;
         }
     }
@@ -1232,7 +1333,9 @@ final class SchemaComparator
                 continue;
             }
 
-            foreach ($this->reclassified($this->compareSubschema($oldMembers[$name] ?? null, $newMembers[$name] ?? null, $member, $id, $request), $rule) as $change) {
+            $found = $this->compareSubschema($oldMembers[$name] ?? null, $newMembers[$name] ?? null, $member, $id, $request);
+
+            foreach ($this->reclassified(in_array($keyword, self::MEMBER_KEYWORDS, true) ? self::tolerated($found, $member) : $found, $rule) as $change) {
                 $changes[] = $change;
             }
         }
@@ -1457,10 +1560,13 @@ final class SchemaComparator
      * where a strongly-typed generated client fails outright. UNCHANGED reaches here only from a
      * presence question whose answer is that nothing moved at all.
      *
-     * Three exceptions are deliberate and live elsewhere, each stated where it is made: `required` and
-     * `format` are obligations on a WRITER, so they gate a request and are a report on a response
-     * ({@see compareRequired()}, {@see compareFormat()}); a `properties` member is read as a field a
-     * consumer reads rather than as a constraint on one ({@see compareProperties()}); and a change
+     * NARROWED gating a response is caution rather than contract: every value a reader can meet it could
+     * meet before, and what may break is a generated type that lost a case.
+     *
+     * Three exceptions are deliberate and live elsewhere, each stated where it is made: a member newly
+     * `required` and a `format` arriving narrow a response without gating it ({@see compareRequired()},
+     * {@see compareFormat()}); a `properties` member is read as a field a consumer reads rather than as a
+     * constraint on one ({@see compareProperties()}, {@see tolerated()}); and a change
      * under an INVERSE or CONDITIONAL position has no computable direction to hand here at all
      * ({@see reclassified()}). `type` was a fourth and is not one any more: it was classified before
      * any keyword read the audience, so its widenings were safe on both sides by omission rather than
@@ -1524,7 +1630,7 @@ final class SchemaComparator
         foreach ($changes as $change) {
             $out[] = $change->breaking || $change->code === 'schema.annotation-changed'
                 ? $change
-                : new Change($change->kind, $change->target, $change->id, $change->path, true, $change->code, $change->fields, $change->subject);
+                : $change->withBreaking(true);
         }
 
         return $out;
@@ -1720,13 +1826,26 @@ final class SchemaComparator
     }
 
     /**
+     * `number` admits every integer, so `integer` beside it says nothing.
+     *
+     * @param  array<string, true>  $types
+     * @return array<string, true>
+     */
+    private static function withoutRedundantInteger(array $types): array
+    {
+        return isset($types['number']) ? array_diff_key($types, ['integer' => true]) : $types;
+    }
+
+    /**
+     * Whether `$superset` admits every type in `$subset`. An integer is a number.
+     *
      * @param  array<string, true>  $superset
      * @param  array<string, true>  $subset
      */
     private static function isSuperset(array $superset, array $subset): bool
     {
         foreach ($subset as $key => $_) {
-            if (! isset($superset[$key])) {
+            if (! isset($superset[$key]) && ! ($key === 'integer' && isset($superset['number']))) {
                 return false;
             }
         }

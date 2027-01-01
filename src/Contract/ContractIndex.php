@@ -311,7 +311,7 @@ final class ContractIndex
             $names[$webhook->name] = true;
         }
 
-        $sorted = array_keys($names);
+        $sorted = array_map(strval(...), array_keys($names));
         sort($sorted, SORT_STRING);
 
         return $sorted;

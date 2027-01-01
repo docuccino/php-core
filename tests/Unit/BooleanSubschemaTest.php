@@ -231,8 +231,11 @@ function booleanSubschemaDiffPositions(): array
     return ['properties' => ['properties'], 'items' => ['items'], 'additionalProperties' => ['additionalProperties']];
 }
 
-it('reports a boolean subschema arriving and going, and classes it the same on both sides', function (string $keyword): void {
+it('reports a boolean subschema arriving and going, and what each is worth to a writer and a reader', function (string $keyword): void {
     $typed = ['type' => 'string'];
+    // A list that was always empty and may now hold something hands a reader values it has no case for. A
+    // member that was refused and may now appear is a property added, which a reader passes over.
+    $opened = ['schema.always-invalid-removed' => $keyword === 'items'];
     $path = $keyword === 'properties' ? 'S.properties.a' : 'S.'.$keyword;
 
     $pairs = [
@@ -243,9 +246,9 @@ it('reports a boolean subschema arriving and going, and classes it the same on b
         'empty → false' => [[], false, ['schema.always-invalid-added' => true]],
         'absent → false' => ['absent', false, ['schema.always-invalid-added' => true]],
         // And going is the exact inverse: nothing was valid, now something is.
-        'false → typed' => [false, $typed, ['schema.always-invalid-removed' => false]],
-        'false → true' => [false, true, ['schema.always-invalid-removed' => false]],
-        'false → absent' => [false, 'absent', ['schema.always-invalid-removed' => false]],
+        'false → typed' => [false, $typed, ['schema.always-invalid-removed' => false], $opened],
+        'false → true' => [false, true, ['schema.always-invalid-removed' => false], $opened],
+        'false → absent' => [false, 'absent', ['schema.always-invalid-removed' => false], $opened],
         // `true` IS the empty schema, so it is read as one rather than as a value of its own: losing a
         // type widens, and two spellings of "anything" are not a change at all. A widening is safe for a
         // writer and gates a RESPONSE — the slot used to promise a string and now promises nothing, so a
@@ -353,7 +356,8 @@ it('sees a boolean at the media type schema slot rather than reporting the media
     expect($reported(['type' => 'object'], false))
         ->toBe(['schema.always-invalid-added!', 'schema.always-invalid-added!'])
         ->and($reported(false, ['type' => 'object']))
-        ->toBe(['schema.always-invalid-removed', 'schema.always-invalid-removed']);
+        // The response's entry gates: a body no value could fill now has one.
+        ->toBe(['schema.always-invalid-removed!', 'schema.always-invalid-removed']);
 });
 
 it('widens a value that is no schema at all to a vague-but-valid one', function (string $keyword): void {

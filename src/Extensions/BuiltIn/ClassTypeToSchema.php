@@ -121,11 +121,11 @@ final class ClassTypeToSchema implements TypeToSchema
             // written in, so an author who writes both gets the attribute.
             $object = DocumentedExamples::applyTo($context, $object, $fqcn, $metadata->properties);
 
-            [$stated, $refused] = $types->propertyProse($fqcn, array_keys($properties));
+            [$stated, $refused] = $types->propertyProse($fqcn, array_map(strval(...), array_keys($properties)));
             $object = PropertyMembers::state($object, $stated, $context->representation()->enumNaming, $refused);
             self::report($context, $refused);
 
-            [$hints, $refused] = $types->mockHints($fqcn, array_keys($properties));
+            [$hints, $refused] = $types->mockHints($fqcn, array_map(strval(...), array_keys($properties)));
             self::report($context, $refused);
 
             return PropertyMembers::hint($object, $hints);

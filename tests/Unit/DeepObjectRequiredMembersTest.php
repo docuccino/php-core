@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Docuccino\Core\Draft\OperationDraft;
 use Docuccino\Core\Draft\ParameterDraft;
+use Docuccino\Core\Draft\SchemaDraft;
 use Docuccino\Core\Extensions\Validation\DeepObjectMembers;
 use Docuccino\Core\Patch\Contribution;
 
@@ -213,4 +214,21 @@ it('requires a member of the object as it was last declared', function (string $
 })->with([
     'a sibling' => ['filter[window][from]', 'filter[window][to]', 'to'],
     'the same member' => ['filter[window][from]', 'filter[window][from]', 'from'],
+]);
+
+it('keeps the other required members when one is taken off and another added', function (array $required, array $stated, array $expected): void {
+    $schema = new SchemaDraft;
+    $schema->set('required', $required, Contribution::inference());
+
+    foreach ($stated as $member => $isRequired) {
+        $schema->stateMemberRequired((string) $member, $isRequired, Contribution::attribute());
+    }
+
+    expect($schema->freeze()->toArray()['required'])->toBe($expected);
+})->with([
+    'the first taken off' => [['a', 'b'], ['a' => false, 'c' => true], ['b', 'c']],
+    'two of three taken off' => [['a', 'b', 'c'], ['a' => false, 'b' => false, 'd' => true, 'e' => true], ['c', 'd', 'e']],
+    'the last taken off' => [['a', 'b'], ['b' => false, 'c' => true], ['a', 'c']],
+    'one stated again keeps its place' => [['a', 'b', 'c'], ['a' => false, 'b' => true, 'd' => true], ['b', 'c', 'd']],
+    'members named by numbers' => [['2024', '2025'], ['2024' => false, '2026' => true], ['2025', '2026']],
 ]);

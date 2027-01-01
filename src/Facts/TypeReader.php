@@ -207,7 +207,7 @@ final class TypeReader
     {
         $each = static fn (mixed $inner): mixed => is_array($inner) ? self::named(Arr::stringKeyed($inner), $enumNaming) : $inner;
         foreach ($schema as $keyword => $inner) {
-            $schema[$keyword] = match (SchemaKeywords::positionOf($keyword)) {
+            $schema[$keyword] = match (SchemaKeywords::positionOf((string) $keyword)) {
                 SchemaKeywords::POSITION_SCHEMA => $each($inner),
                 SchemaKeywords::POSITION_SCHEMA_MAP, SchemaKeywords::POSITION_SCHEMA_LIST => is_array($inner) ? array_map($each, $inner) : $inner,
                 default => $inner,

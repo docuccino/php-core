@@ -111,7 +111,7 @@ final readonly class Exchange
     private static function valuesUnder(array $headers, string $name): array
     {
         foreach ($headers as $header => $values) {
-            if (strcasecmp($header, $name) === 0) {
+            if (strcasecmp((string) $header, $name) === 0) {
                 return $values;
             }
         }

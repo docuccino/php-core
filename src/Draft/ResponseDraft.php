@@ -437,7 +437,7 @@ final class ResponseDraft
                 continue;
             }
 
-            $this->guard->apply($field, $write['value'], $write['by']);
+            $this->guard->apply((string) $field, $write['value'], $write['by']);
         }
 
         foreach ($other->content as $mediaType => $draft) {
@@ -529,10 +529,10 @@ final class ResponseDraft
         }
 
         foreach (array_keys($this->declaredExamples + $this->declaredExample) as $mediaType) {
-            $facts[] = new ResponseExamplesFact($status, (string) $mediaType, Contribution::attribute(), self::exampleIn($this->declaredExample, $mediaType), named: $this->declaredExamples[$mediaType] ?? []);
+            $facts[] = new ResponseExamplesFact($status, (string) $mediaType, Contribution::attribute(), self::exampleIn($this->declaredExample, (string) $mediaType), named: $this->declaredExamples[$mediaType] ?? []);
         }
         foreach (array_keys($this->illustratedExamples + $this->examples) as $mediaType) {
-            $facts[] = new ResponseExamplesFact($status, (string) $mediaType, Contribution::fallback(), self::exampleIn($this->examples, $mediaType), $this->examplePlaceholders[$mediaType] ?? [], $this->illustratedExamples[$mediaType] ?? []);
+            $facts[] = new ResponseExamplesFact($status, (string) $mediaType, Contribution::fallback(), self::exampleIn($this->examples, (string) $mediaType), $this->examplePlaceholders[$mediaType] ?? [], $this->illustratedExamples[$mediaType] ?? []);
         }
 
         return $facts;
@@ -782,7 +782,7 @@ final class ResponseDraft
     /** The first media type registered, or `''` when the response has none. */
     public function primaryMediaType(): string
     {
-        return array_key_first($this->content) ?? '';
+        return (string) array_key_first($this->content);
     }
 
     public function hasContent(string $mediaType): bool

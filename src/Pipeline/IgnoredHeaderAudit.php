@@ -67,28 +67,28 @@ final class IgnoredHeaderAudit
                 // would have to be published by all of them; nothing in the document can stand in for
                 // that, which is why this half never softens to an info.
                 if ($pointer !== null) {
-                    self::share($sharedParameters, $pointer, $name, false);
+                    self::share($sharedParameters, $pointer, (string) $name, false);
 
                     continue;
                 }
 
-                $local[] = self::parameterDiagnostic($site, $name, Severity::Warning);
+                $local[] = self::parameterDiagnostic($site, (string) $name, Severity::Warning);
             }
         }
 
         foreach (LintOperation::all($document) as $operation) {
             foreach (self::ignoredParameters($document, $operation->operation['parameters'] ?? null) as $name => $pointer) {
-                $publishes = self::published($document, $operation, $name);
+                $publishes = self::published($document, $operation, (string) $name);
 
                 if ($pointer !== null) {
-                    self::share($sharedParameters, $pointer, $name, $publishes);
+                    self::share($sharedParameters, $pointer, (string) $name, $publishes);
 
                     continue;
                 }
 
                 $local[] = self::parameterDiagnostic(
                     $operation->signature,
-                    $name,
+                    (string) $name,
                     $publishes ? Severity::Info : Severity::Warning,
                 );
             }
@@ -305,7 +305,7 @@ final class IgnoredHeaderAudit
 
             foreach (array_keys($headers) as $name) {
                 if (IgnoredHeaders::responseHeader((string) $name)) {
-                    $out[] = [$status, self::hasContent($response), $segments === [] ? null : self::pointer($segments)];
+                    $out[] = [(string) $status, self::hasContent($response), $segments === [] ? null : self::pointer($segments)];
 
                     break;
                 }

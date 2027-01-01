@@ -765,6 +765,9 @@ it('classifies a format tightened on a request schema as breaking, but not on a 
     $resChanges = changesByCode(diffOf($old, $resNew));
     expect($resChanges)->toHaveKey('schema.format-changed');
     expect($resChanges['schema.format-changed']->breaking)->toBeFalse();
+
+    // Response: the format goes again → breaking, since a client typed the value by it.
+    expect(changesByCode(diffOf($resNew, $old))['schema.format-changed']->breaking)->toBeTrue();
 });
 
 it('classifies a removed response media type as breaking', function (): void {
@@ -1449,21 +1452,19 @@ it('loses a chained PARAMETER component to a pointer it cannot name, which is wr
 });
 
 it('reads a schema pointer at a name no document declares as the pointer it is', function (): void {
-    // A schema position always has a comparison to make, so an unreadable pointer needs no entry of its
-    // own — and gets none. That is the difference from `pathItem.unresolved-ref` and
-    // `requestBody.unresolved-ref`, which exist because those two DROP the node from the comparison and
-    // so owe the reader a note saying the endpoint went uncompared. There is no silence here to explain.
-    //
-    // The answer is the same one a chain gets, and for the same reason: the resolver declined, so the
-    // position compares as written. A pointer the document does not declare publishes nothing at that
-    // position for anybody reading it, which is why the rows are breaking rather than tidy.
+    // One entry, and it is the pointer's: what it names cannot be read, so no member can be called removed.
+    // Read as written it is a schema that accepts anything, which on a request is only ever safe — and the
+    // clients generated from it lost the type all the same.
     $dangling = diffSharedErrorSchema(diffErrorBody());
     unset($dangling['components']['schemas']['NotFound']);
 
     $out = diffOf(diffInlineErrorSchema(diffErrorBody()), $dangling);
 
     expect(array_map(static fn (Change $c): string => $c->code.' @'.$c->path, $out->changes))
-        ->toBe(diffUnreadPointerRows())
+        ->toBe([
+            'schema.ref-changed @GET /api/v1/forms responses 404 application/json schema.$ref',
+            'schema.ref-changed @GET /api/v1/forms/{id} responses 404 application/json schema.$ref',
+        ])
         ->and($out->isBreaking())->toBeTrue()
         ->and(array_filter($out->changes, static fn (Change $c): bool => str_ends_with($c->code, 'unresolved-ref')))
         ->toBe([]);
@@ -2854,21 +2855,23 @@ it('diffs a webhook with the machinery an operation under paths gets', function 
         ->and($changes[$code]->breaking)->toBe($breaking)
         ->and($changes[$code]->path)->toStartWith('POST webhooks.formSaved');
 })->with([
+    // The API sends this header, so always sending it is a promise more to whoever reads it.
     'a parameter becoming required' => [function (array $doc): array {
         $doc['webhooks']['formSaved']['post']['parameters'][0]['required'] = true;
 
         return $doc;
-    }, 'parameter.became-required', true],
+    }, 'parameter.became-required', false],
     'a response dropped' => [function (array $doc): array {
         unset($doc['webhooks']['formSaved']['post']['responses']['200']);
 
         return $doc;
     }, 'response.removed', true],
-    'a property gone from the body it sends' => [function (array $doc): array {
+    // What the client answers with: one that still sends the property is refused nothing.
+    'a property gone from the answer it takes' => [function (array $doc): array {
         unset($doc['webhooks']['formSaved']['post']['responses']['200']['content']['application/json']['schema']['properties']['ok']);
 
         return $doc;
-    }, 'schema.property-removed', true],
+    }, 'schema.property-removed', false],
     'a summary rewritten' => [function (array $doc): array {
         $doc['webhooks']['formSaved']['post']['summary'] = 'A form was stored';
 

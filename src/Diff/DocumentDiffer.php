@@ -12,6 +12,7 @@ use Docuccino\Core\Document\PathItem;
 use Docuccino\Core\Document\ResponseObject;
 use Docuccino\Core\Document\UirDocument;
 use Docuccino\Core\Support\Arr;
+use Docuccino\Core\Support\Hydrate;
 use Docuccino\Core\Support\Json;
 
 /**
@@ -49,7 +50,7 @@ use Docuccino\Core\Support\Json;
  * Every node's id is read through {@see NodeIdentity}, which knows both forms an artifact can carry, and
  * keyed through {@see IdentityKeys}, which owns what happens when two nodes claim one key.
  *
- * @phpstan-type OperationEntry array{path: string, method: string, op: Operation, shared: list<Parameter>, subject: ChangeSubject}
+ * @phpstan-type OperationEntry array{label: string, op: Operation, shared: list<Parameter>, subject: ChangeSubject, received: bool, within: array<string, true>}
  */
 final class DocumentDiffer
 {
@@ -172,9 +173,9 @@ final class DocumentDiffer
             $inNew = array_key_exists($key, $newOps);
 
             if (! $inNew) {
-                $changes[] = new Change(ChangeKind::Removed, ChangeTarget::Operation, $key, $this->display($oldOps[$key]), true, 'operation.removed', subject: $oldOps[$key]['subject']);
+                $changes[] = new Change(ChangeKind::Removed, ChangeTarget::Operation, $key, $oldOps[$key]['label'], true, 'operation.removed', subject: $oldOps[$key]['subject']);
             } elseif (! $inOld) {
-                $changes[] = new Change(ChangeKind::Added, ChangeTarget::Operation, $key, $this->display($newOps[$key]), false, 'operation.added', subject: $newOps[$key]['subject']);
+                $changes[] = new Change(ChangeKind::Added, ChangeTarget::Operation, $key, $newOps[$key]['label'], false, 'operation.added', subject: $newOps[$key]['subject']);
             } else {
                 $this->diffOperationPair($key, $oldOps[$key], $newOps[$key], $oldRefs, $newRefs, $changes, $pairing);
             }
@@ -188,7 +189,7 @@ final class DocumentDiffer
      */
     private function diffOperationPair(string $id, array $old, array $new, ComponentRefs $oldRefs, ComponentRefs $newRefs, array &$changes, Pairing $pairing): void
     {
-        $path = $this->display($new);
+        $path = $new['label'];
         $subject = $new['subject'];
         $oldOp = $old['op'];
         $newOp = $new['op'];
@@ -204,8 +205,110 @@ final class DocumentDiffer
 
         $this->diffSecurity($id, $path, $subject, $oldOp, $newOp, $changes);
         $this->diffParameters($id, $path, $subject, $old, $new, $oldRefs, $newRefs, $changes, $pairing);
-        $this->diffResponses($id, $path, $subject, $oldOp, $newOp, $oldRefs, $newRefs, $changes);
-        $this->diffRequestBody($id, $path, $subject, $oldOp, $newOp, $oldRefs, $newRefs, $changes);
+        $this->diffResponses($id, $path, $subject, $oldOp, $newOp, $new['received'], $oldRefs, $newRefs, $changes);
+        $this->diffRequestBody($id, $path, $subject, $oldOp, $newOp, $new['received'], $oldRefs, $newRefs, $changes);
+        $this->diffCallbacks($id, $path, $subject, $old, $new, $oldRefs, $newRefs, $changes, $pairing);
+    }
+
+    /**
+     * The calls an operation makes the API make, each compared as the webhook it is. Only what both sides can
+     * be read at is: a pointer to nothing is said once, as a path item's is.
+     *
+     * @param  OperationEntry  $old
+     * @param  OperationEntry  $new
+     * @param  list<Change>  $changes
+     */
+    private function diffCallbacks(string $opId, string $path, ChangeSubject $subject, array $old, array $new, ComponentRefs $oldRefs, ComponentRefs $newRefs, array &$changes, Pairing $pairing): void
+    {
+        if (! isset($old['op']->rest['callbacks']) && ! isset($new['op']->rest['callbacks'])) {
+            return;
+        }
+
+        [$oldOps, $oldUnread] = self::callbackEntries($old, $oldRefs);
+        [$newOps, $newUnread] = self::callbackEntries($new, $newRefs);
+        $unread = Arr::sortedUnion(array_keys($oldUnread), array_keys($newUnread));
+
+        foreach ($unread as $at) {
+            [$oldRef, $newRef] = [$oldUnread[$at] ?? null, $newUnread[$at] ?? null];
+            if (! UnresolvedRef::same($oldRef, $newRef)) {
+                $changes[] = new Change(ChangeKind::Changed, ChangeTarget::Operation, $opId, $path.' callbacks '.self::spaced($at), self::unresolvedBreaks($oldRef, $newRef), 'callback.unresolved-ref', [new FieldChange('$ref', $oldRef?->ref, $newRef?->ref)], $subject);
+            }
+        }
+
+        foreach (Arr::sortedUnion(array_keys($oldOps), array_keys($newOps)) as $key) {
+            if (array_filter($unread, static fn (string $at): bool => str_starts_with($key, $at)) !== []) {
+                continue;
+            }
+
+            $was = $oldOps[$key] ?? null;
+            $is = $newOps[$key] ?? null;
+            $id = $opId.'#callbacks '.self::spaced($key);
+
+            if ($was !== null && $is !== null) {
+                $this->diffOperationPair($id, $was, $is, $oldRefs, $newRefs, $changes, $pairing);
+            } elseif ($was !== null) {
+                $changes[] = new Change(ChangeKind::Removed, ChangeTarget::Operation, $id, $was['label'], true, 'callback.removed', subject: $subject);
+            } elseif ($is !== null) {
+                $changes[] = new Change(ChangeKind::Added, ChangeTarget::Operation, $id, $is['label'], false, 'callback.added', subject: $subject);
+            }
+        }
+    }
+
+    private static function spaced(string $key): string
+    {
+        return rtrim(str_replace("\0", ' ', $key));
+    }
+
+    /**
+     * Every call the callbacks of an operation state, by callback, address and method, and every pointer among
+     * them that reached nothing. A callback that leads back to itself is read once.
+     *
+     * @param  OperationEntry  $entry
+     * @return array{0: array<string, OperationEntry>, 1: array<string, UnresolvedRef>}
+     */
+    private static function callbackEntries(array $entry, ComponentRefs $refs): array
+    {
+        $operations = [];
+        $unread = [];
+
+        foreach (Hydrate::mapOfArrays($entry['op']->rest['callbacks'] ?? null) as $name => $callback) {
+            $ref = Hydrate::stringOrNull($callback['$ref'] ?? null);
+            if ($ref !== null && isset($entry['within'][$ref])) {
+                continue;
+            }
+
+            [$callback, $unresolved] = $refs->resolveCallback($callback);
+            if ($unresolved !== null) {
+                $unread[$name."\0"] = $unresolved;
+
+                continue;
+            }
+
+            foreach ($callback as $address => $item) {
+                if (! is_array($item) || str_starts_with((string) $address, 'x-')) {
+                    continue;
+                }
+
+                $through = Hydrate::stringOrNull($item['$ref'] ?? null);
+                if ($through !== null && isset($entry['within'][$through])) {
+                    continue;
+                }
+
+                [$item, $unresolved] = $refs->resolvePathItem(PathItem::fromArray(Arr::stringKeyed($item)));
+                if ($unresolved !== null) {
+                    $unread[$name."\0".$address."\0"] = $unresolved;
+
+                    continue;
+                }
+
+                $within = $entry['within'] + array_fill_keys(array_filter([$ref, $through], is_string(...)), true);
+                foreach (PathOperations::of($item) as [$method, $written, $op]) {
+                    $operations[$name."\0".$address."\0".$written] = ['label' => $entry['label'].' callbacks '.$name.' '.$method.' '.$address, 'op' => $op, 'shared' => $item->parameters, 'subject' => $entry['subject'], 'received' => true, 'within' => $within];
+                }
+            }
+        }
+
+        return [$operations, $unread];
     }
 
     /**
@@ -278,11 +381,11 @@ final class DocumentDiffer
                 $changes[] = new Change(ChangeKind::Removed, ChangeTarget::Parameter, self::nodeId(self::parameterId($param), $opId, $key), $path.' parameters '.self::paramLabel($param), true, 'parameter.removed', subject: $subject);
             } elseif (! $inOld) {
                 $param = $newParams[$key];
-                $breaking = self::requires($param);
-                $code = $breaking ? 'parameter.added-required' : 'parameter.added';
+                $breaking = self::requires($param) && ! $new['received'];
+                $code = self::requires($param) ? 'parameter.added-required' : 'parameter.added';
                 $changes[] = new Change(ChangeKind::Added, ChangeTarget::Parameter, self::nodeId(self::parameterId($param), $opId, $key), $path.' parameters '.self::paramLabel($param), $breaking, $code, subject: $subject);
             } else {
-                $this->diffParameterPair($opId, $path, $subject, $key, $oldParams[$key], $newParams[$key], $oldRefs, $newRefs, $changes);
+                $this->diffParameterPair($opId, $path, $subject, $key, $oldParams[$key], $newParams[$key], $new['received'], $oldRefs, $newRefs, $changes);
             }
         }
     }
@@ -300,15 +403,15 @@ final class DocumentDiffer
     /**
      * @param  list<Change>  $changes
      */
-    private function diffParameterPair(string $opId, string $path, ChangeSubject $subject, string $key, Parameter $old, Parameter $new, ComponentRefs $oldRefs, ComponentRefs $newRefs, array &$changes): void
+    private function diffParameterPair(string $opId, string $path, ChangeSubject $subject, string $key, Parameter $old, Parameter $new, bool $received, ComponentRefs $oldRefs, ComponentRefs $newRefs, array &$changes): void
     {
         $id = self::nodeId(self::parameterId($new), $opId, $key);
         $paramPath = $path.' parameters '.self::paramLabel($new);
 
         if (! self::requires($old) && self::requires($new)) {
-            $changes[] = new Change(ChangeKind::Changed, ChangeTarget::Parameter, $id, $paramPath, true, 'parameter.became-required', [new FieldChange('required', $old->required, $new->required)], $subject);
+            $changes[] = new Change(ChangeKind::Changed, ChangeTarget::Parameter, $id, $paramPath, ! $received, 'parameter.became-required', [new FieldChange('required', $old->required, $new->required)], $subject);
         } elseif (self::requires($old) && ! self::requires($new)) {
-            $changes[] = new Change(ChangeKind::Changed, ChangeTarget::Parameter, $id, $paramPath, false, 'parameter.became-optional', [new FieldChange('required', $old->required, $new->required)], $subject);
+            $changes[] = new Change(ChangeKind::Changed, ChangeTarget::Parameter, $id, $paramPath, $received, 'parameter.became-optional', [new FieldChange('required', $old->required, $new->required)], $subject);
         }
 
         $this->scalarChange($changes, ChangeTarget::Parameter, $id, $paramPath, $subject, 'parameter.description-changed', 'description', $old->description, $new->description);
@@ -319,7 +422,7 @@ final class DocumentDiffer
         $oldSchema = is_bool($old->schema) ? $old->schema : $old->schema?->toArray() ?? [];
         $newSchema = is_bool($new->schema) ? $new->schema : $new->schema?->toArray() ?? [];
 
-        foreach ($this->schemas->compare($oldSchema, $newSchema, $paramPath.' schema', $id, request: true, oldRefs: $oldRefs, newRefs: $newRefs, subject: $subject) as $change) {
+        foreach ($this->schemas->compare($oldSchema, $newSchema, $paramPath.' schema', $id, request: ! $received, oldRefs: $oldRefs, newRefs: $newRefs, subject: $subject) as $change) {
             $changes[] = $change;
         }
     }
@@ -327,7 +430,7 @@ final class DocumentDiffer
     /**
      * @param  list<Change>  $changes
      */
-    private function diffResponses(string $opId, string $path, ChangeSubject $subject, Operation $old, Operation $new, ComponentRefs $oldRefs, ComponentRefs $newRefs, array &$changes): void
+    private function diffResponses(string $opId, string $path, ChangeSubject $subject, Operation $old, Operation $new, bool $received, ComponentRefs $oldRefs, ComponentRefs $newRefs, array &$changes): void
     {
         $oldResponses = array_map($oldRefs->resolveResponse(...), $old->responses);
         $newResponses = array_map($newRefs->resolveResponse(...), $new->responses);
@@ -343,7 +446,7 @@ final class DocumentDiffer
                 $response = $newResponses[$status];
                 $changes[] = new Change(ChangeKind::Added, ChangeTarget::Response, self::nodeId(self::responseId($response), $opId, $status), $path.' responses '.$status, false, 'response.added', subject: $subject);
             } else {
-                $this->diffResponsePair($opId, $path, $subject, $status, $oldResponses[$status], $newResponses[$status], $oldRefs, $newRefs, $changes);
+                $this->diffResponsePair($opId, $path, $subject, $status, $oldResponses[$status], $newResponses[$status], $received, $oldRefs, $newRefs, $changes);
             }
         }
     }
@@ -351,7 +454,7 @@ final class DocumentDiffer
     /**
      * @param  list<Change>  $changes
      */
-    private function diffResponsePair(string $opId, string $path, ChangeSubject $subject, string $status, ResponseObject $old, ResponseObject $new, ComponentRefs $oldRefs, ComponentRefs $newRefs, array &$changes): void
+    private function diffResponsePair(string $opId, string $path, ChangeSubject $subject, string $status, ResponseObject $old, ResponseObject $new, bool $received, ComponentRefs $oldRefs, ComponentRefs $newRefs, array &$changes): void
     {
         $id = self::nodeId(self::responseId($new), $opId, $status);
         $responsePath = $path.' responses '.$status;
@@ -372,13 +475,13 @@ final class DocumentDiffer
             } elseif (! $inOld) {
                 $changes[] = new Change(ChangeKind::Added, ChangeTarget::Response, $id, $mediaPath, false, 'response.content-added', subject: $subject);
             } else {
-                foreach ($this->schemas->compare($oldContent[$media], $newContent[$media], $mediaPath.' schema', $id, request: false, oldRefs: $oldRefs, newRefs: $newRefs, subject: $subject) as $change) {
+                foreach ($this->schemas->compare($oldContent[$media], $newContent[$media], $mediaPath.' schema', $id, request: $received, oldRefs: $oldRefs, newRefs: $newRefs, subject: $subject) as $change) {
                     $changes[] = $change;
                 }
             }
         }
 
-        $this->diffHeaders($id, $responsePath, $subject, $old->headers, $new->headers, $oldRefs, $newRefs, $changes);
+        $this->diffHeaders($id, $responsePath, $subject, $old->headers, $new->headers, $received, $oldRefs, $newRefs, $changes);
         $this->diffLinks($id, $responsePath, $subject, $old->rest['links'] ?? null, $new->rest['links'] ?? null, $changes);
     }
 
@@ -396,7 +499,7 @@ final class DocumentDiffer
      * @param  array<string, mixed>|null  $new
      * @param  list<Change>  $changes
      */
-    private function diffHeaders(string $id, string $responsePath, ChangeSubject $subject, ?array $old, ?array $new, ComponentRefs $oldRefs, ComponentRefs $newRefs, array &$changes): void
+    private function diffHeaders(string $id, string $responsePath, ChangeSubject $subject, ?array $old, ?array $new, bool $received, ComponentRefs $oldRefs, ComponentRefs $newRefs, array &$changes): void
     {
         $oldHeaders = self::headers($old);
         $newHeaders = self::headers($new);
@@ -406,7 +509,7 @@ final class DocumentDiffer
                 [$name, $header] = $oldHeaders[$key];
                 [$read] = $oldRefs->resolveHeader($header);
                 $required = ($read['required'] ?? false) === true;
-                $changes[] = new Change(ChangeKind::Removed, ChangeTarget::Response, $id, $responsePath.' headers '.$name, $required, $required ? 'response.required-header-removed' : 'response.header-removed', subject: $subject);
+                $changes[] = new Change(ChangeKind::Removed, ChangeTarget::Response, $id, $responsePath.' headers '.$name, $required && ! $received, $required ? 'response.required-header-removed' : 'response.header-removed', subject: $subject);
 
                 continue;
             }
@@ -415,7 +518,8 @@ final class DocumentDiffer
             $headerPath = $responsePath.' headers '.$name;
 
             if (! array_key_exists($key, $oldHeaders)) {
-                $changes[] = new Change(ChangeKind::Added, ChangeTarget::Response, $id, $headerPath, false, 'response.header-added', subject: $subject);
+                [$read] = $newRefs->resolveHeader($header);
+                $changes[] = new Change(ChangeKind::Added, ChangeTarget::Response, $id, $headerPath, $received && ($read['required'] ?? false) === true, 'response.header-added', subject: $subject);
 
                 continue;
             }
@@ -435,12 +539,12 @@ final class DocumentDiffer
             $wasRequired = ($was['required'] ?? false) === true;
             $isRequired = ($is['required'] ?? false) === true;
             if ($wasRequired !== $isRequired) {
-                $changes[] = new Change(ChangeKind::Changed, ChangeTarget::Response, $id, $headerPath, $wasRequired, $wasRequired ? 'response.header-became-optional' : 'response.header-became-required', [new FieldChange('required', $was['required'] ?? null, $is['required'] ?? null)], $subject);
+                $changes[] = new Change(ChangeKind::Changed, ChangeTarget::Response, $id, $headerPath, $wasRequired !== $received, $wasRequired ? 'response.header-became-optional' : 'response.header-became-required', [new FieldChange('required', $was['required'] ?? null, $is['required'] ?? null)], $subject);
             }
 
             $this->scalarChange($changes, ChangeTarget::Response, $id, $headerPath, $subject, 'response.header-description-changed', 'description', $was['description'] ?? null, $is['description'] ?? null);
 
-            foreach ($this->schemas->compare(self::headerSchema($was), self::headerSchema($is), $headerPath.' schema', $id, request: false, oldRefs: $oldRefs, newRefs: $newRefs, subject: $subject) as $change) {
+            foreach ($this->schemas->compare(self::headerSchema($was), self::headerSchema($is), $headerPath.' schema', $id, request: $received, oldRefs: $oldRefs, newRefs: $newRefs, subject: $subject) as $change) {
                 $changes[] = $change;
             }
         }
@@ -571,7 +675,7 @@ final class DocumentDiffer
      *
      * @param  list<Change>  $changes
      */
-    private function diffRequestBody(string $opId, string $path, ChangeSubject $subject, Operation $old, Operation $new, ComponentRefs $oldRefs, ComponentRefs $newRefs, array &$changes): void
+    private function diffRequestBody(string $opId, string $path, ChangeSubject $subject, Operation $old, Operation $new, bool $received, ComponentRefs $oldRefs, ComponentRefs $newRefs, array &$changes): void
     {
         [$oldContent, $oldRef] = self::requestBody($old, $oldRefs);
         [$newContent, $newRef] = self::requestBody($new, $newRefs);
@@ -587,7 +691,7 @@ final class DocumentDiffer
                 continue;
             }
 
-            foreach ($this->schemas->compare($oldContent[$media], $newContent[$media], $path.' requestBody '.$media.' schema', $opId, request: true, oldRefs: $oldRefs, newRefs: $newRefs, subject: $subject) as $change) {
+            foreach ($this->schemas->compare($oldContent[$media], $newContent[$media], $path.' requestBody '.$media.' schema', $opId, request: ! $received, oldRefs: $oldRefs, newRefs: $newRefs, subject: $subject) as $change) {
                 $changes[] = $change;
             }
         }
@@ -611,8 +715,9 @@ final class DocumentDiffer
      *
      * A schema BOTH documents reach only from writer positions ({@see SchemaDirection}) compares with
      * request semantics — an enum value added there stays non-breaking, a required property added becomes
-     * breaking — while one a response, webhook or callback can reach, in either document, keeps the
-     * conservative reader-side flag.
+     * breaking — while one a response, webhook or callback can reach, in either document, compares with
+     * the reader's. One that both documents also send is held to both: a change breaks where it breaks
+     * either side.
      *
      * @param  list<Change>  $changes
      * @param  array<string, true>  $unreferenced
@@ -625,8 +730,8 @@ final class DocumentDiffer
         );
         $oldReach = SchemaReachability::of($old);
         $newReach = SchemaReachability::of($new);
-        $oldDirection = SchemaDirection::of($old);
-        $newDirection = SchemaDirection::of($new);
+        $oldDirection = SchemaDirection::of($old, $oldReach);
+        $newDirection = SchemaDirection::of($new, $newReach);
         $declared = self::schemaNames($new);
 
         foreach (Arr::sortedUnion(array_keys($oldSchemas), array_keys($newSchemas)) as $key) {
@@ -647,11 +752,20 @@ final class DocumentDiffer
                 $entry = $newSchemas[$key];
                 $unreachable = ! $oldReach->reaches($oldSchemas[$key]['name']) && ! $newReach->reaches($entry['name']);
                 $requestOnly = $oldDirection->requestOnly($oldSchemas[$key]['name']) && $newDirection->requestOnly($entry['name']);
+                $written = $oldDirection->written($oldSchemas[$key]['name']) && $newDirection->written($entry['name']);
+                $compare = fn (bool $request): array => $this->schemas->compare($oldSchemas[$key]['schema'], $entry['schema'], 'components.schemas.'.$entry['name'], $key, request: $request, oldRefs: $oldRefs, newRefs: $newRefs, subject: ChangeSubject::schema($entry['name']));
+                $found = $compare($requestOnly);
+                // The direction decides a verdict and never which changes there are, so the two lists pair.
+                $sent = $written && ! $requestOnly && $found !== [] ? $compare(true) : [];
 
-                foreach ($this->schemas->compare($oldSchemas[$key]['schema'], $entry['schema'], 'components.schemas.'.$entry['name'], $key, request: $requestOnly, oldRefs: $oldRefs, newRefs: $newRefs, subject: ChangeSubject::schema($entry['name'])) as $change) {
+                foreach ($found as $i => $change) {
+                    if (($sent[$i] ?? $change)->breaking && ! $change->breaking) {
+                        $change = $change->withBreaking(true);
+                    }
+
                     if ($unreachable && $change->breaking) {
                         $unreferenced['components.schemas.'.$entry['name']] = true;
-                        $change = new Change($change->kind, $change->target, $change->id, $change->path, false, $change->code, $change->fields, $change->subject);
+                        $change = $change->withBreaking(false);
                     }
 
                     $changes[] = $change;
@@ -755,7 +869,7 @@ final class DocumentDiffer
         $out = [];
 
         foreach ($scheme as $member => $value) {
-            if (in_array($member, self::SCHEME_PROSE, true) || str_starts_with($member, 'x-')) {
+            if (in_array($member, self::SCHEME_PROSE, true) || str_starts_with((string) $member, 'x-')) {
                 continue;
             }
 
@@ -865,7 +979,7 @@ final class DocumentDiffer
                 $pairing === Pairing::Identity ? self::operationId($op) : null,
                 '_'.$written.' '.$path,
                 self::fingerprint($op->toArray()),
-                ['path' => $path, 'method' => $method, 'op' => $op, 'shared' => $shared, 'subject' => $subject],
+                ['label' => $method.' '.$path, 'op' => $op, 'shared' => $shared, 'subject' => $subject, 'received' => $subject->webhook !== null, 'within' => []],
             ];
         }
 
@@ -893,6 +1007,7 @@ final class DocumentDiffer
         $out = [];
 
         foreach (self::pathItems($document) as $path => [$item, $webhook]) {
+            $path = (string) $path;
             [$item] = $refs->resolvePathItem($item);
 
             foreach (PathOperations::of($item) as [$method, $written, $op]) {
@@ -957,7 +1072,7 @@ final class DocumentDiffer
             [, $ref] = $refs->resolvePathItem($item);
 
             if ($ref !== null) {
-                $out[$path] = [$ref, $webhook === null ? ChangeSubject::pathItem($path) : ChangeSubject::webhookPathItem($webhook)];
+                $out[$path] = [$ref, $webhook === null ? ChangeSubject::pathItem((string) $path) : ChangeSubject::webhookPathItem($webhook)];
             }
         }
 
@@ -1077,14 +1192,6 @@ final class DocumentDiffer
         }
 
         return substr(hash('sha256', Json::stable($node)), 0, 16);
-    }
-
-    /**
-     * @param  OperationEntry  $entry
-     */
-    private function display(array $entry): string
-    {
-        return $entry['method'].' '.$entry['path'];
     }
 
     /**

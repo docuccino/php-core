@@ -120,7 +120,7 @@ final class SchemaDraft
         }
         $this->thrown[] = ['schema' => $schema, 'by' => $by, 'name' => $name];
         foreach ($schema as $keyword => $value) {
-            $this->guard->apply($keyword, $value, $by);
+            $this->guard->apply((string) $keyword, $value, $by);
         }
     }
 
@@ -134,7 +134,7 @@ final class SchemaDraft
         if ($this->answered === null) {
             $this->answered = new PatchGuard;
             foreach ($this->thrown === [] ? $this->guard->contributions() : [] as $keyword => ['value' => $value, 'by' => $by]) {
-                $this->answered->apply($keyword, $value, $by);
+                $this->answered->apply((string) $keyword, $value, $by);
             }
         }
 
@@ -221,9 +221,9 @@ final class SchemaDraft
             $standing = $this->guard->resolved();
             foreach (SchemaKeywords::survivors($schema, $standing) as $keyword => $survivor) {
                 if ($survivor === null) {
-                    $this->guard->apply($keyword, Remove::value(), $by);
+                    $this->guard->apply((string) $keyword, Remove::value(), $by);
                 } elseif ($survivor[0] !== $standing[$keyword]) {
-                    $this->guard->apply($keyword, $survivor[0], $by);
+                    $this->guard->apply((string) $keyword, $survivor[0], $by);
                 }
             }
 
@@ -413,7 +413,7 @@ final class SchemaDraft
     public function absorb(self $other): void
     {
         foreach ($other->guard->contributions() as $keyword => $write) {
-            $this->guard->apply($keyword, $write['value'], $write['by']);
+            $this->guard->apply((string) $keyword, $write['value'], $write['by']);
         }
 
         foreach ($other->properties as $name => $property) {
@@ -590,41 +590,27 @@ final class SchemaDraft
      */
     private function requirements(): array
     {
-        /** @var array<string, int> $at */
-        $at = [];
-        /** @var array<int, array{0: string, 1: Contribution}> $named */
+        /** @var array<array-key, array{0: string, 1: Contribution}> $named by member, so one that is taken off moves no other */
         $named = [];
 
         $keyword = $this->guard->contributions()['required'] ?? null;
         if ($keyword !== null && is_array($keyword['value'])) {
             foreach ($keyword['value'] as $each) {
-                if (! is_string($each) && ! is_int($each)) {
-                    continue;
-                }
-
-                $member = (string) $each;
-                if (! isset($at[$member])) {
-                    $at[$member] = count($named);
-                    $named[count($named)] = [$member, $keyword['by']];
+                if (is_string($each) || is_int($each)) {
+                    $named[$each] ??= [(string) $each, $keyword['by']];
                 }
             }
         }
 
         foreach ($this->requiredMembers->contributions() as $key => $write) {
-            $member = (string) $key;
-            $position = $at[$member] ?? null;
-
             if ($write['value'] !== true) {
-                if ($position !== null) {
-                    unset($named[$position], $at[$member]);
-                }
+                unset($named[$key]);
 
                 continue;
             }
 
             // A member already listed keeps its position: restating it must not reorder the list.
-            $at[$member] ??= count($named);
-            $named[$at[$member]] = [$member, $write['by']];
+            $named[$key] = [(string) $key, $write['by']];
         }
 
         return array_values(array_filter(

@@ -127,18 +127,18 @@ final class PackReader
 
         $seen = [];
         foreach (self::members($known->constraints ?? null) as $key => $entry) {
-            $this->constraint($key, self::entry($entry), $seen);
+            $this->constraint((string) $key, self::entry($entry), $seen);
         }
 
         $seen = [];
         foreach (self::members($known->errors ?? null) as $key => $entry) {
-            $this->once(['errors', $key], strtolower(ltrim($key, '\\')), $seen);
-            $this->patterns(['errors', $key, 'schema'], self::entry($entry)->schema ?? null);
+            $this->once(['errors', (string) $key], strtolower(ltrim((string) $key, '\\')), $seen);
+            $this->patterns(['errors', (string) $key, 'schema'], self::entry($entry)->schema ?? null);
         }
 
         $seen = [];
         foreach (array_keys(self::members($known->middleware ?? null)) as $key) {
-            $this->once(['middleware', $key], strtolower(ltrim($key, '\\')), $seen);
+            $this->once(['middleware', (string) $key], strtolower(ltrim((string) $key, '\\')), $seen);
         }
     }
 
@@ -198,7 +198,7 @@ final class PackReader
             if ($key === 'pattern' && ! $named && is_string($value)) {
                 $this->pattern([...$at, $key], $value);
             } else {
-                $this->patterns([...$at, $key], $value, ! $named && $key === 'properties');
+                $this->patterns([...$at, (string) $key], $value, ! $named && $key === 'properties');
             }
         }
     }
@@ -328,7 +328,7 @@ final class PackReader
                 $wanted[] = self::pointer($slot, $key);
                 foreach (self::members($entry->schema ?? null) as $keyword => $value) {
                     if ($value instanceof stdClass && property_exists($value, '$arg')) {
-                        $wanted[] = self::pointer($slot, $key, 'schema', $keyword, '$arg');
+                        $wanted[] = self::pointer($slot, $key, 'schema', (string) $keyword, '$arg');
                     }
                 }
             }

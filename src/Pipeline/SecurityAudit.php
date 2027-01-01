@@ -9,6 +9,7 @@ use Docuccino\Core\Diagnostics\Diagnostic;
 use Docuccino\Core\Diagnostics\Severity;
 use Docuccino\Core\Lint\LintOperation;
 use Docuccino\Core\Support\Arr;
+use Docuccino\Core\Support\Hydrate;
 
 /**
  * Holds a finished document's `security` requirements to the schemes it actually publishes.
@@ -119,7 +120,7 @@ final class SecurityAudit
      * The `scheme => scopes` pairs one `security` value lists, skipping anything that isn't shaped like
      * a Security Requirement Object — a malformed one is somebody else's report, not a missing scheme.
      *
-     * A Security Requirement Object keys by scheme NAME, so a positional key is not one: `[["bearer"]]`
+     * A Security Requirement Object keys by scheme NAME, so a place in a list is not one: `[["bearer"]]`
      * writes the scheme where the scopes go and states no name at all. Reading the position as a name
      * invented the scheme "0" and failed the build over a typo nobody had made — while the shape itself
      * is already an error the schema check reports, at the pointer that locates it.
@@ -134,15 +135,7 @@ final class SecurityAudit
 
         $pairs = [];
         foreach ($security as $requirement) {
-            if (! is_array($requirement)) {
-                continue;
-            }
-
-            foreach ($requirement as $name => $scopes) {
-                if (! is_string($name)) {
-                    continue;
-                }
-
+            foreach (is_array($requirement) ? Hydrate::schemes($requirement) : [] as $name => $scopes) {
                 $named = [];
                 foreach (is_array($scopes) ? $scopes : [] as $scope) {
                     if (is_string($scope)) {
@@ -150,7 +143,7 @@ final class SecurityAudit
                     }
                 }
 
-                $pairs[] = [$name, $named];
+                $pairs[] = [(string) $name, $named];
             }
         }
 
@@ -194,7 +187,7 @@ final class SecurityAudit
             }
         }
 
-        $names = array_keys($scopes);
+        $names = array_map(strval(...), array_keys($scopes));
         sort($names);
 
         return $names;
@@ -207,7 +200,7 @@ final class SecurityAudit
     {
         return $schemes === []
             ? 'This document defines no security schemes at all: add the one the requirement names under its security.schemes config, or drop the requirement.'
-            : sprintf('Add it to this document\'s security.schemes config, or name one the document does define%s.', self::listed(array_keys($schemes)));
+            : sprintf('Add it to this document\'s security.schemes config, or name one the document does define%s.', self::listed(array_map(strval(...), array_keys($schemes))));
     }
 
     /**

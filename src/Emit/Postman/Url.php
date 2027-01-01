@@ -503,7 +503,7 @@ final readonly class Url
         $out = [];
         foreach ($names as $name) {
             foreach (Description::credentials($name, Arr::stringKeyed(is_array($schemes[$name] ?? null) ? $schemes[$name] : [])) as $key => $description) {
-                $out[] = [...$this->variable($key, ''), 'description' => $description];
+                $out[] = [...$this->variable((string) $key, ''), 'description' => $description];
             }
         }
 

@@ -132,11 +132,9 @@ final class SchemaPolarity
      * or store already existed. What the direction is worth is again
      * {@see SchemaComparator::verdict()}'s.
      *
-     * `Required` is the one row that reads the audience, and the one place a direction is not the value
-     * space's: a `dependentRequired` entry is an obligation on a WRITER, exactly as `required` is, so on
-     * a response — where the usage context is unknown and there is no writer — it moves nothing this
-     * diff will read as a contract. That is the judgment call {@see SchemaComparator::compareRequired()}
-     * already makes, stated once rather than a second exception to the verdict rule.
+     * `Required` is the one row that reads the audience: a `dependentRequired` entry arriving on a
+     * response promises a reader more and is read as moving nothing, while one leaving takes a member a
+     * reader relied on, exactly as `required` does ({@see SchemaComparator::compareRequired()}).
      */
     public static function memberPresence(SchemaMember $member, bool $arriving, bool $request): RefinementMove
     {
@@ -147,9 +145,9 @@ final class SchemaPolarity
             // leaving may dangle a `$ref` this comparison does not resolve, which is a direction it
             // cannot compute rather than one it can.
             SchemaMember::Store => $arriving ? RefinementMove::Unchanged : RefinementMove::Incomparable,
-            SchemaMember::Required => $request
-                ? ($arriving ? RefinementMove::Narrowed : RefinementMove::Widened)
-                : RefinementMove::Unchanged,
+            SchemaMember::Required => $arriving
+                ? ($request ? RefinementMove::Narrowed : RefinementMove::Unchanged)
+                : RefinementMove::Widened,
             // `contains` holds one subschema and `properties` has a comparison of its own, so neither
             // has members reaching here; an EMPTY position's members fall out of the keyword comparison.
             SchemaMember::Bounded, SchemaMember::Property, SchemaMember::EmptySchema => RefinementMove::Incomparable,

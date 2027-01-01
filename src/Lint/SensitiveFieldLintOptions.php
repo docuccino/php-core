@@ -69,7 +69,7 @@ final readonly class SensitiveFieldLintOptions
         }
 
         foreach ($this->patterns as $token => $label) {
-            if ($token !== '' && str_contains($normalized, $token)) {
+            if ($token !== '' && str_contains($normalized, (string) $token)) {
                 return $label;
             }
         }
