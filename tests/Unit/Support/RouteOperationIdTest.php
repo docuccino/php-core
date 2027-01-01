@@ -216,3 +216,51 @@ it('names each short form of a route after the segments it leaves off', function
         ->and(RouteOperationId::forRoute($form('/posts', ['page']), 'get', null))->toBe('get.posts')
         ->and(RouteOperationId::forRoute($form('/posts/{page?}', []), 'get', null))->toBe('get.posts.@page');
 });
+
+it('gives each method of one route an id of its own, and the first of them the id they share', function (array $methods, array $ids): void {
+    foreach ([$methods, array_reverse($methods)] as $registered) {
+        $route = new RouteDescriptor($registered, '/posts/{post}', 'posts.update');
+        $found = [];
+        foreach ($route->documentableMethods() as $method) {
+            $found[$method] = RouteOperationId::forRoute($route, $method, 'posts.update');
+        }
+        ksort($found);
+
+        expect($found)->toBe($ids);
+    }
+})->with([
+    'a resource update' => [['PUT', 'PATCH'], ['patch' => 'posts.update.patch', 'put' => 'posts.update']],
+    'one method' => [['PATCH'], ['patch' => 'posts.update']],
+    'a read, which answers HEAD too' => [['GET', 'HEAD'], ['get' => 'posts.update']],
+    'a read and a write' => [['GET', 'HEAD', 'POST'], ['get' => 'posts.update', 'post' => 'posts.update.post']],
+    'every method' => [
+        ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+        ['delete' => 'posts.update.delete', 'get' => 'posts.update', 'options' => 'posts.update.options', 'patch' => 'posts.update.patch', 'post' => 'posts.update.post', 'put' => 'posts.update.put'],
+    ],
+    'methods of no known order' => [['PURGE', 'LOCK'], ['lock' => 'posts.update', 'purge' => 'posts.update.purge']],
+    'one known and one not' => [['LOCK', 'DELETE'], ['delete' => 'posts.update', 'lock' => 'posts.update.lock']],
+]);
+
+it('names the method after the segments a short form leaves off, and mints nothing twice', function (): void {
+    $route = new RouteDescriptor(['PUT', 'PATCH'], '/posts', omitted: ['post']);
+
+    expect(RouteOperationId::forRoute($route, 'PATCH', 'posts.update'))->toBe('posts.update.without-post.patch')
+        ->and(RouteOperationId::forRoute($route, 'patch', null))->toBe('patch.posts');
+});
+
+/* PATCH changes its id when PUT joins its route, so what was cached for the one must not answer for the other. */
+it('keys a route by every method it answers', function (): void {
+    $key = static fn (array $methods): string => (new RouteDescriptor($methods, '/posts/{post}', 'posts.update'))->cacheSignature();
+
+    expect($key(['PATCH', 'PUT']))->not->toBe($key(['PATCH']))
+        ->and($key(['GET', 'HEAD']))->toBe($key(['GET']));
+});
+
+it('keeps the id of a method when another route takes one from its route', function (): void {
+    $route = new RouteDescriptor(['PUT', 'PATCH'], '/posts/{post}', 'posts.update');
+    $left = $route->withForm('/posts/{post}', ['PATCH'], []);
+
+    expect(RouteOperationId::forRoute($left, 'patch', 'posts.update'))->toBe('posts.update.patch')
+        ->and($left->documentableMethods())->toBe(['patch'])
+        ->and($left->withForm('/posts', ['PATCH'], ['post'])->registeredMethods())->toBe(['put', 'patch']);
+});

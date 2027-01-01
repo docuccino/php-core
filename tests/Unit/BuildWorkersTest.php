@@ -484,6 +484,25 @@ it('asks for a worker per operation where that is all one has to be worth', func
     expect((new BuildWorkers(static fn (): int => 3, minOperations: 1))->for($operations))->toBe($expected);
 })->with(['nothing cold' => [0, 1], 'one' => [1, 1], 'two' => [2, 2], 'more than the limit' => [7, 3]]);
 
+it('shares operations between no more workers than they need, and leaves tasks the whole limit', function (): void {
+    $asked = [];
+    $workers = new BuildWorkers(static fn (): int => 3, enough: static function (int $operations) use (&$asked): int {
+        $asked[] = $operations;
+
+        return $operations > 100 ? 9 : 2;
+    });
+
+    expect($workers->for(100))->toBe(2)
+        ->and($workers->for(101))->toBe(3)
+        ->and($workers->for(15))->toBe(1)
+        ->and($asked)->toBe([100, 101, 15]);
+
+    // One fewer than the limit, as ever, where two is enough for the operations.
+    $tasks = [$workers->later(static fn (): int => (int) getmypid()), $workers->later(static fn (): int => (int) getmypid())];
+    expect(array_map(static fn (Closure $task): int => $task(), $tasks))->not->toContain(getmypid())
+        ->and($workers->answered())->toBe(2);
+});
+
 it('may fork only where the limit allows a second process', function (int $limit, bool $expected): void {
     expect((new BuildWorkers(static fn (): int => $limit))->mayFork())->toBe($expected);
 })->with([

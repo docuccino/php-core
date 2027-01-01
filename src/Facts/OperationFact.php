@@ -18,6 +18,8 @@ final readonly class OperationFact implements Fact
     public const string KIND = 'operation';
 
     /**
+     * @param  string|null  $routeOperationId  the id another method of its route keeps, where this one is named after
+     *                                         it: a name for the whole route, which an API version may scope a change to
      * @param  list<string>|null  $tags
      * @param  bool|null  $internal  whether it is left out of what outsiders are shown
      * @param  string|null  $requestDescription  how to fill in this operation's body, which is not what the body's
@@ -34,6 +36,7 @@ final readonly class OperationFact implements Fact
         public ?bool $internal = null,
         public ?string $requestDescription = null,
         public ?array $servers = null,
+        public ?string $routeOperationId = null,
     ) {}
 
     public function saysNothing(): bool
@@ -52,6 +55,9 @@ final readonly class OperationFact implements Fact
         $operation->set('x-internal', $this->internal, $this->by);
         $operation->set('servers', $this->servers, $this->by);
 
+        if ($this->routeOperationId !== null) {
+            $operation->shareRouteOperationId($this->routeOperationId);
+        }
         if ($this->requestDescription !== null) {
             $operation->declareRequestBodyDescription($this->requestDescription);
         }
@@ -74,6 +80,7 @@ final readonly class OperationFact implements Fact
             'internal' => $this->internal,
             'requestDescription' => $this->requestDescription,
             'servers' => $this->servers,
+            'routeOperationId' => $this->routeOperationId,
         ], static fn (mixed $part): bool => $part !== null);
     }
 }

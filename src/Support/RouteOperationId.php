@@ -47,6 +47,9 @@ final class RouteOperationId
      */
     private const CARRIED = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-';
 
+    /** Which method of a route keeps its plain id, first to last. */
+    private const METHODS = ['get', 'post', 'put', 'patch', 'delete', 'options'];
+
     /** `get` + `/api/forms/{form}` → `get.api.forms.@form`. */
     public static function mint(string $method, string $uri): string
     {
@@ -70,8 +73,10 @@ final class RouteOperationId
      * from something every form shares — a route name, a controller method, a declared `#[OperationId]`
      * — a short form names the segments it leaves off, so each form still names a function of its own:
      * `posts.index` and `posts.index.without-page`. Where nothing shared one (`null`), the id is minted
-     * from the form's own path, which already tells the forms apart. A function of the form, never of
-     * the order the forms were met; every site that sets a route's operationId goes through here.
+     * from the form's own path, which already tells the forms apart. A route that answers several methods
+     * shares it between them too, so the first of {@see self::METHODS} it was registered with keeps the
+     * id and every other is named after it: `posts.update` and `posts.update.patch`. A function of the
+     * route alone; every site that sets a route's operationId goes through here.
      */
     public static function forRoute(RouteDescriptor $route, string $method, ?string $shared): string
     {
@@ -79,7 +84,31 @@ final class RouteOperationId
             return self::mint($method, $route->uri);
         }
 
+        $kept = self::keptByAnother($route, $method, $shared);
+
+        return $kept === null ? self::ofForm($route, $shared) : $kept.self::SEPARATOR.self::verb($method);
+    }
+
+    /** The id another method of the route keeps, where this one is named after it; else null. */
+    public static function keptByAnother(RouteDescriptor $route, string $method, ?string $shared): ?string
+    {
+        return $shared === null || strtolower($method) === self::first($route->registeredMethods()) ? null : self::ofForm($route, $shared);
+    }
+
+    private static function ofForm(RouteDescriptor $route, string $shared): string
+    {
         return $route->omitted === [] ? $shared : $shared.'.without-'.implode('-', $route->omitted);
+    }
+
+    /**
+     * The method that keeps the id its route shares between them: by {@see self::METHODS}, and by name
+     * where none of those is answered.
+     *
+     * @param  non-empty-list<string>  $methods
+     */
+    private static function first(array $methods): string
+    {
+        return array_values(array_intersect(self::METHODS, $methods))[0] ?? min($methods);
     }
 
     /**

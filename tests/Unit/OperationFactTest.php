@@ -28,9 +28,10 @@ it('publishes each part, and reads it back', function (array $parts, array $publ
     $operation->set('requestBody', ['content' => ['application/json' => ['schema' => ['type' => 'object']]]], Contribution::inference());
     $operation->state($fact);
     $out = $operation->freeze()->toArray();
+    $facts = $out['x-docuccino']['facts'] ?? [];
     unset($out['x-docuccino'], $out['responses'], $out['parameters'], $out['requestBody']['content']);
 
-    expect(array_filter($out, static fn (mixed $value): bool => $value !== []))->toBe($published)
+    expect(array_filter([...$out, 'facts' => $facts], static fn (mixed $value): bool => $value !== []))->toBe($published)
         ->and($read($fact->toArray()))->toEqual($fact)
         ->and($problems)->toBe([])
         ->and($fact->saysNothing())->toBe($parts === []);
@@ -46,6 +47,7 @@ it('publishes each part, and reads it back', function (array $parts, array $publ
     'an internal one' => [['internal' => true], ['x-internal' => true]],
     'one that is not internal' => [['internal' => false], ['x-internal' => false]],
     'where it is served from' => [['servers' => [['url' => 'https://{a}.example.com', 'description' => 'A.', 'variables' => ['a' => ['enum' => ['b'], 'default' => 'b', 'description' => 'B.']]]]], ['servers' => [['url' => 'https://{a}.example.com', 'description' => 'A.', 'variables' => ['a' => ['enum' => ['b'], 'default' => 'b', 'description' => 'B.']]]]]],
+    'the id its route shares' => [['operationId' => 'links.update.patch', 'routeOperationId' => 'links.update'], ['operationId' => 'links.update.patch', 'facts' => ['routeOperationId' => 'links.update']]],
     'how to fill in the body' => [['requestDescription' => 'Send it whole.'], ['requestBody' => ['description' => 'Send it whole.']]],
 ]);
 
@@ -69,6 +71,7 @@ it('leaves out only the part it cannot read', function (string $part, mixed $sen
 })->with([
     'an id that ends a line' => ['operationId', "a\n", '.operationId is not text without control characters.'],
     'an id that is a number' => ['operationId', 1, '.operationId is not text without control characters.'],
+    'a shared id that is a number' => ['routeOperationId', 1, '.routeOperationId is not text without control characters.'],
     'a summary that is a list' => ['summary', ['a'], '.summary is not text.'],
     'a description of null' => ['description', null, '.description is not text.'],
     'one tag' => ['tags', 'a', '.tags is not a list.'],

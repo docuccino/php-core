@@ -122,7 +122,7 @@ it('carries every field but the form\'s own onto a form of the route', function 
     // as its default and fails here, rather than silently dropping out of every short form.
     $values = [
         'methods' => ['PUT'], 'uri' => '/full/{a?}', 'name' => 'n', 'action' => 'A@b', 'middleware' => ['auth'],
-        'cacheInputs' => ['where:a=x'], 'domain' => 'api.example.com', 'fallback' => true, 'omitted' => ['z'],
+        'cacheInputs' => ['where:a=x'], 'domain' => 'api.example.com', 'fallback' => true, 'omitted' => ['z'], 'registered' => ['PUT', 'PATCH'],
     ];
     $parameters = array_map(
         static fn (ReflectionParameter $parameter): string => $parameter->getName(),

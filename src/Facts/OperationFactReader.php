@@ -15,7 +15,7 @@ final class OperationFactReader
     /** @param  array<array-key, mixed>  $fact */
     public static function read(array $fact, string $at, ValueReader $reader): ?OperationFact
     {
-        $reader->reportUnread($fact, [...FactReader::MEMBERS, 'operationId', 'summary', 'description', 'tags', 'deprecated', 'internal', 'requestDescription', 'servers'], $at);
+        $reader->reportUnread($fact, [...FactReader::MEMBERS, 'operationId', 'summary', 'description', 'tags', 'deprecated', 'internal', 'requestDescription', 'servers', 'routeOperationId'], $at);
 
         $affects = $reader->oneOf($fact, 'affects', ['operation'], $at);
         $by = $reader->contribution($fact, $at);
@@ -35,6 +35,7 @@ final class OperationFactReader
             internal: $internal,
             requestDescription: $reader->optionalProse($fact, 'requestDescription', $at),
             servers: array_key_exists('servers', $fact) ? self::servers($fact['servers'], $at.'.servers', $reader) : null,
+            routeOperationId: $reader->optionalText($fact, 'routeOperationId', $at),
         );
     }
 

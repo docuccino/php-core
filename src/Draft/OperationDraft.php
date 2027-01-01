@@ -98,6 +98,8 @@ final class OperationDraft
      */
     private ?string $requestDescription = null;
 
+    private ?string $routeOperationId = null;
+
     private readonly DescriptionNotes $descriptionNotes;
 
     /** Null where nobody asked for them, as in every build that writes no bundle. */
@@ -130,6 +132,16 @@ final class OperationDraft
     public function setOperationId(?string $value, Contribution $by): PatchResult
     {
         return $this->guard->apply('operationId', $value, $by);
+    }
+
+    /**
+     * Say which id another method of this operation's route keeps, where its own is named after that.
+     *
+     * @internal Stated as a fact, whose shape is still a draft.
+     */
+    public function shareRouteOperationId(string $operationId): void
+    {
+        $this->routeOperationId = $operationId;
     }
 
     public function setSummary(?string $value, Contribution $by): PatchResult
@@ -861,6 +873,7 @@ final class OperationDraft
         $docuccino = new NodeExtension(
             id: $this->id,
             provenance: self::withRenderedOverrides($this->guard->provenance($this->descriptionNotes->provenance())),
+            rest: $this->routeOperationId === null ? [] : ['facts' => ['routeOperationId' => $this->routeOperationId]],
         );
 
         return new Operation(

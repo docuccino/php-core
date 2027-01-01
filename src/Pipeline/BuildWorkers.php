@@ -46,6 +46,8 @@ final class BuildWorkers implements TaskRunner
      * @param  (Closure(bool): void)|null  $holds  told true as one of {@see later()}'s answers is made in this
      *                                             process, and false as that answer is let go
      * @param  int  $minOperations  {@see self::MIN_OPERATIONS}, or fewer where a small build has to fork
+     * @param  (Closure(int): int)|null  $enough  the most workers a number of cold operations is shared between;
+     *                                            null shares them between all the limit allows
      */
     public function __construct(
         private readonly Closure $limit,
@@ -53,6 +55,7 @@ final class BuildWorkers implements TaskRunner
         private readonly ?Closure $inWorker = null,
         private readonly ?Closure $holds = null,
         private readonly int $minOperations = self::MIN_OPERATIONS,
+        private readonly ?Closure $enough = null,
     ) {}
 
     /** Workers for nobody: every operation is built where the build runs. */
@@ -80,7 +83,9 @@ final class BuildWorkers implements TaskRunner
             return 1;
         }
 
-        return max(1, min($this->limit(), intdiv($operations, $this->minOperations)));
+        $enough = $this->enough === null ? PHP_INT_MAX : ($this->enough)($operations);
+
+        return max(1, min($this->limit(), intdiv($operations, $this->minOperations), $enough));
     }
 
     /**

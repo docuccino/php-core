@@ -81,6 +81,22 @@ it('starts no more workers than fit beside the build in its memory limit, each a
     'a ceiling that cannot be read' => [8 * 1024 ** 3, null, 1],
 ]);
 
+it('shares operations between five, or as many more as leave each what its memory affords', function (int $operations, ?int $ceiling, int $expected): void {
+    expect(WorkerCount::enough($operations, $ceiling))->toBe($expected);
+})->with([
+    'a small build' => [16, 1024 ** 3, 5],
+    'as many as five have room for at 1G' => [420, 1024 ** 3, 5],
+    'one more than five have room for' => [421, 1024 ** 3, 6],
+    'the same build at 2G' => [421, 2 * 1024 ** 3, 5],
+    '300 at 768M' => [300, 768 * 1024 ** 2, 6],
+    '300 at 512M' => [300, 512 * 1024 ** 2, 15],
+    // No cap of its own: the limit it is held beside has one.
+    'more than there may be' => [5000, 1024 ** 3, 60],
+    'unlimited, as -1 is read' => [5000, PHP_INT_MAX, 5],
+    'less than a worker holds before it starts' => [10, 128 * 1024 ** 2, 10],
+    'a ceiling that cannot be read' => [300, null, WorkerCount::MAX],
+]);
+
 it('works the count out on this machine, read as the build reads it', function (): void {
     $count = WorkerCount::of(null, ceiling: 2 * 1024 ** 3);
 

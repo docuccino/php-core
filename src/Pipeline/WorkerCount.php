@@ -10,7 +10,7 @@ use Docuccino\Core\Support\AvailableMemory;
 /**
  * The most workers a build may hand its operations to ({@see BuildWorkers}): the count the application
  * configured, and otherwise as many as this process's CPUs and its container's memory allow, up to {@see MAX}.
- * What a build then uses also depends on how many operations are cold, which only the build knows.
+ * How many of them cold operations are shared between is {@see enough()}'s, once the build has counted those.
  *
  * @internal
  */
@@ -21,6 +21,19 @@ final class WorkerCount
      * workers' again, so past this each one adds shared work nearly as fast as it takes a share of the rest.
      */
     public const int MAX = 8;
+
+    /**
+     * The workers cold operations are shared between where memory allows. Every worker loads the analyser's view
+     * of the framework, and walks the files its operations share with others', again: past this, each one adds
+     * about as much work as it takes off the rest (docs/design/inference-embedding.md §3).
+     */
+    public const int ENOUGH = 5;
+
+    /** What a worker holds before its operations count for much: the analyser, and its view of the framework. */
+    public const int WORKER_BYTES = 350 * 1024 ** 2;
+
+    /** What each operation a worker builds is allowed for on top: about twice the most one was measured to take. */
+    public const int OPERATION_BYTES = 8 * 1024 ** 2;
 
     /**
      * What a count that was written but cannot be used builds with: one process. Whoever wrote it may have
@@ -42,6 +55,23 @@ final class WorkerCount
         $fitting = self::fitting(($memory ?? AvailableMemory::here())->limit(), $ceiling);
 
         return max(1, min(self::MAX, ($cpus ?? AvailableCpus::here())->count() ?? 1, $fitting));
+    }
+
+    /**
+     * How many workers `$operations` cold operations need: {@see ENOUGH}, or as many as leave each no more of them
+     * than its memory affords, since what a worker holds grows with what it builds.
+     *
+     * @param  int|null  $ceiling  as {@see of()} takes it; one that cannot be read asks for as many as there may be
+     */
+    public static function enough(int $operations, ?int $ceiling): int
+    {
+        if ($ceiling === null) {
+            return self::MAX;
+        }
+
+        $affordable = max(1, intdiv($ceiling - self::WORKER_BYTES, self::OPERATION_BYTES));
+
+        return max(self::ENOUGH, (int) ceil($operations / $affordable));
     }
 
     /**

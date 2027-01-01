@@ -16,7 +16,7 @@ use Docuccino\Core\Support\Hydrate;
  * and read in one place ({@see componentPointer()}, {@see componentParts()}) — a bag keyed one way and a
  * `$ref` read the other is a lookup that silently finds nothing.
  *
- * @phpstan-type OperationSite array{keys: list<string>, signature: string|null, operationId: string|null}
+ * @phpstan-type OperationSite array{keys: list<string>, signature: string|null, operationId: string|null, routeId: string|null}
  *
  * @internal
  */
@@ -32,7 +32,8 @@ final class DocumentGraph
      * operations would be invisible here while {@see componentsReaching()} happily followed the same
      * pointer. So the pointer is followed, through the same {@see Refs} every other reader in the
      * product uses. `keys` address the node a reader would go and edit; the SIGNATURE stays the use
-     * site's, which is what a request binds against.
+     * site's, which is what a request binds against. `routeId` is the id another method of the same route
+     * keeps, where this one is named after it: as the build recorded it, since two routes may be named alike.
      *
      * @param  array<string, mixed>  $doc
      * @return list<OperationSite>
@@ -55,6 +56,8 @@ final class DocumentGraph
                 /** @var array<string, mixed> $item */
                 [$resolved, $at] = Refs::follow($doc, $item, [$section, (string) $name]);
 
+                $ids = array_column(array_intersect_key($resolved, array_flip(PathItem::METHODS)), 'operationId');
+
                 foreach (PathItem::METHODS as $method) {
                     $operation = $resolved[$method] ?? null;
                     if (! is_array($operation)) {
@@ -62,11 +65,15 @@ final class DocumentGraph
                     }
 
                     $operationId = $operation['operationId'] ?? null;
+                    $extension = $operation['x-docuccino'] ?? null;
+                    $facts = is_array($extension) ? ($extension['facts'] ?? null) : null;
+                    $routeId = is_array($facts) ? ($facts['routeOperationId'] ?? null) : null;
 
                     $sites[] = [
                         'keys' => [...$at, $method],
                         'signature' => $section === 'paths' ? strtoupper($method).' '.$name : null,
                         'operationId' => is_string($operationId) ? $operationId : null,
+                        'routeId' => is_string($routeId) && in_array($routeId, $ids, true) ? $routeId : null,
                     ];
                 }
             }

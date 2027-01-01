@@ -70,7 +70,12 @@ final class AttributeOverridesExtension implements OperationExtension
 
         // Default operationId from the representation policy, at fallback precedence so
         // #[OperationId] still wins.
-        $this->state($operation, new OperationFact(Contribution::fallback(), operationId: $this->defaultOperationId($context)));
+        $shared = $this->sharedOperationId($context);
+        $this->state($operation, new OperationFact(
+            Contribution::fallback(),
+            operationId: RouteOperationId::forRoute($context->route, $context->httpMethod(), $shared),
+            routeOperationId: RouteOperationId::keptByAnother($context->route, $context->httpMethod(), $shared),
+        ));
 
         $attribute = Contribution::attribute($context->actionSource());
         $operationId = $context->attributes->first(OperationId::class);
@@ -82,6 +87,7 @@ final class AttributeOverridesExtension implements OperationExtension
             tags: $tags === [] ? null : $tags,
             deprecated: $attributeDeprecation === null ? null : true,
             internal: $context->attributes->has(Internal::class) ? true : null,
+            routeOperationId: RouteOperationId::keptByAnother($context->route, $context->httpMethod(), $operationId?->id),
         ));
 
         [$describedOperation, $describedRequest] = $this->partitionDescriptions($context);
@@ -258,7 +264,7 @@ final class AttributeOverridesExtension implements OperationExtension
     }
 
     /**
-     * The operationId the representation policy dictates: `route-name` uses the route's name,
+     * The name the representation policy gives every method of the route: `route-name` uses the route's name,
      * `controller-method` builds `{ShortController}@{method}`.
      *
      * Neither source is always there — an unnamed route is the ordinary case in a Laravel
@@ -268,19 +274,19 @@ final class AttributeOverridesExtension implements OperationExtension
      * answer falls through to {@see RouteOperationId}, which mints one from the operation's own
      * method and path.
      */
-    private function defaultOperationId(RouteContext $context): string
+    private function sharedOperationId(RouteContext $context): ?string
     {
         if ($context->representation()->operationId === 'controller-method') {
             $class = $context->actionRef->class;
 
             if ($class !== null) {
-                return RouteOperationId::forRoute($context->route, $context->httpMethod(), Fqcn::short($class).'@'.$context->actionRef->method);
+                return Fqcn::short($class).'@'.$context->actionRef->method;
             }
         } elseif ($context->route->name !== null && $context->route->name !== '') {
-            return RouteOperationId::forRoute($context->route, $context->httpMethod(), $context->route->name);
+            return $context->route->name;
         }
 
-        return RouteOperationId::forRoute($context->route, $context->httpMethod(), null);
+        return null;
     }
 
     /**

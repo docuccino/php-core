@@ -39,6 +39,8 @@ final readonly class RouteDescriptor
      *                                 answers one URL per form (`/posts/{page?}` answers `/posts` too),
      *                                 and each form is an operation of its own; the full form omits
      *                                 nothing and so keeps the identity the route has always had
+     * @param  list<string>  $registered  the methods the route was registered with, which another route may
+     *                                    have taken some of from this form; empty where they are `methods`
      */
     public function __construct(
         public array $methods,
@@ -50,6 +52,7 @@ final readonly class RouteDescriptor
         public ?string $domain = null,
         public bool $fallback = false,
         public array $omitted = [],
+        public array $registered = [],
     ) {}
 
     /**
@@ -70,6 +73,7 @@ final readonly class RouteDescriptor
             domain: $this->domain,
             fallback: $this->fallback,
             omitted: $omitted,
+            registered: $this->registered === [] ? $this->methods : $this->registered,
         );
     }
 
@@ -95,8 +99,27 @@ final readonly class RouteDescriptor
      */
     public function documentableMethods(): array
     {
+        return $this->documentable($this->methods);
+    }
+
+    /**
+     * {@see documentableMethods()} of the route as it was registered, whatever another route takes from it.
+     *
+     * @return non-empty-list<string>
+     */
+    public function registeredMethods(): array
+    {
+        return $this->documentable($this->registered === [] ? $this->methods : $this->registered);
+    }
+
+    /**
+     * @param  list<string>  $answered
+     * @return non-empty-list<string>
+     */
+    private function documentable(array $answered): array
+    {
         $methods = [];
-        foreach ($this->methods as $method) {
+        foreach ($answered as $method) {
             if (strtoupper($method) === 'HEAD') {
                 continue;
             }
@@ -146,6 +169,8 @@ final readonly class RouteDescriptor
             $this->domain ?? '',
             // Only a short form carries it, so every full form keeps the key it always had.
             ...($this->omitted === [] ? [] : ['omitted:'.implode(',', $this->omitted)]),
+            // Which methods share the route decides which of them keeps its plain `operationId`.
+            ...(count($this->registeredMethods()) < 2 ? [] : ['methods:'.implode(',', $this->registeredMethods())]),
         ]);
     }
 }
