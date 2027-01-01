@@ -52,6 +52,12 @@ final class ValueReader
 
     private int $limits = 0;
 
+    /** Whether a path starts at the project and stays in it. */
+    public static function isInProject(string $path): bool
+    {
+        return preg_match(self::OUTSIDE_PROJECT, str_replace('\\', '/', $path)) === 0;
+    }
+
     /**
      * What was left out and where, each safe to print.
      *
@@ -190,7 +196,7 @@ final class ValueReader
     public function file(mixed $value, string $at): ?string
     {
         $file = $this->textAt($value, $at);
-        if ($file !== null && preg_match(self::OUTSIDE_PROJECT, str_replace('\\', '/', $file)) !== 0) {
+        if ($file !== null && ! self::isInProject($file)) {
             $this->report($at, 'is not a path inside the project');
 
             return null;

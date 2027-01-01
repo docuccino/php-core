@@ -85,6 +85,12 @@ final readonly class IdentityGenerator
         return $this->id('par', ['published', $scope, $in, $name]);
     }
 
+    /** What a type is known by, where a shape of it that is not its plain one is qualified: `request` for the body a client sends. */
+    public static function facetId(string $id, string $facet = ''): string
+    {
+        return $facet === '' ? $id : $id.'#'.$facet;
+    }
+
     /**
      * @param  list<string>  $typeArguments
      */

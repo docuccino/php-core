@@ -18,16 +18,17 @@ use Docuccino\Core\Lint\LintRuleOptions;
  */
 
 dataset('document lints', function (): array {
+    $shipped = shippedDeclaredClasses();
     $transformers = array_filter(
-        shippedDeclaredClasses(),
+        $shipped,
         static fn (string $class): bool => is_subclass_of($class, DocumentTransformer::class),
         ARRAY_FILTER_USE_KEY,
     );
 
-    // The scan reaches document transformers outside the directory the lints sit in, and outside core: report-
-    // only transformers already live there, so that is where the next lint may be written.
+    // The scan reaches document transformers outside the directory the lints sit in, and classes outside core: the
+    // next lint may be written there.
     expect(array_filter($transformers, static fn (string $file): bool => ! str_contains($file, '/php/core/src/Lint/')))->not->toBeEmpty()
-        ->and(array_filter($transformers, static fn (string $file): bool => str_contains($file, '/php/laravel/src/')))->not->toBeEmpty();
+        ->and(array_filter($shipped, static fn (string $file): bool => str_contains($file, '/php/laravel/src/')))->not->toBeEmpty();
 
     $lints = [];
     foreach (array_keys($transformers) as $class) {

@@ -31,10 +31,15 @@ use Docuccino\Core\Identity\OperationIdentities;
 use Docuccino\Core\Links\OperationLinks;
 use Docuccino\Core\Links\ResponseLinkAssembly;
 use Docuccino\Core\Lint\DocumentLint;
+use Docuccino\Core\Lint\DocumentLints;
 use Docuccino\Core\Overlay\OverlayDocument;
 use Docuccino\Core\Patch\Contribution;
 use Docuccino\Core\SpecValidation\Finding;
 use Docuccino\Core\SpecValidation\Validator;
+use Docuccino\Core\Versioning\ApiVersionHeader;
+use Docuccino\Core\Versioning\ApiVersionTransformer;
+use Docuccino\Core\Versioning\DeclaredVersions;
+use Docuccino\Core\Versioning\RenamedResponseMembers;
 use Docuccino\Core\Workflows\DeclaredSteps;
 use Docuccino\Core\Workflows\WorkflowAssembly;
 
@@ -57,7 +62,7 @@ final readonly class DocumentCompiler
     ) {}
 
     /**
-     * @param  list<OperationFragment>  $fragments  routes sorted by method, path and host, then webhooks
+     * @param  list<OperationFragment>  $fragments  in any order, and the webhooks in theirs ({@see OperationFragment::inOrder()})
      * @param  list<Diagnostic>  $reported  what was reported before there was a document
      * @param  list<OverlayDocument>  $overlays
      * @param  list<DocumentTransformer>  $transformers
@@ -77,6 +82,7 @@ final readonly class DocumentCompiler
         array $collectors = [],
         ?Closure $meanwhile = null,
     ): GenerationResult {
+        $fragments = OperationFragment::inOrder($fragments);
         foreach ($fragments as $fragment) {
             self::collectNotes($fragment, $collectors);
         }
@@ -110,6 +116,8 @@ final readonly class DocumentCompiler
      * The same for a facts bundle (docs/design/multi-language.md §4), as the JSON an adapter sent, with its
      * operations joined ({@see joining()}).
      *
+     * @param  DocumentConfig|null  $document  the settings, or null for those of the bundle
+     * @param  CompiledContent|(Closure(DocumentConfig): CompiledContent)  $content
      * @param  list<OverlayDocument>  $overlays  this and the rest as {@see compile()} takes them
      * @param  list<DocumentTransformer>  $transformers
      * @param  list<RouteNoteCollector>  $collectors
@@ -117,15 +125,19 @@ final readonly class DocumentCompiler
      */
     public function compileBundle(
         string $json,
-        DocumentConfig $document,
-        CompiledContent $content = new CompiledContent,
+        ?DocumentConfig $document = null,
+        CompiledContent|Closure $content = new CompiledContent,
         array $overlays = [],
         array $transformers = [],
         array $collectors = [],
         ?Closure $meanwhile = null,
     ): GenerationResult {
+        $bundle = FactsBundle::read($json, $document);
+        $document = $bundle->document;
         $representation = RepresentationPolicy::fromConfig($document->representation);
-        $bundle = FactsBundle::read($json, $document->documentSecurity(), $representation->enumNaming);
+        if ($content instanceof Closure) {
+            $content = $content($document);
+        }
         $components = new ComponentRegistry;
         $slots = $bundle->fileTypes($components);
         $documentId = $this->identity->documentId($document->key);
@@ -156,6 +168,7 @@ final readonly class DocumentCompiler
                 $this->identities->stamp($draft->freeze(), $this->identity->operationId($documentId, $method, $path, $host)),
                 $signature,
                 notes: $notes->all(),
+                host: $host,
             );
             array_push($refused, ...$draft->refusedStatuses($signature));
         }
@@ -174,23 +187,29 @@ final readonly class DocumentCompiler
             help: 'Look there in what the adapter sent. It is misspelt, or this version of Docuccino does not read it.',
         ), $bundle->problems());
 
-        [$transformers, $collectors] = self::joining($transformers, $collectors);
+        [$transformers, $collectors] = self::joining($transformers, $collectors, $bundle->versions() ?? new DeclaredVersions, $bundle->lint);
 
         return $this->compile($document, $fragments, $components, [...$bundle->diagnostics(), ...$unread, ...$refused], $content, $overlays, $transformers, $collectors, $meanwhile);
     }
 
     /**
-     * The same with what joins the links and what puts the workflows together among them: a new one of each, after
-     * everything that writes the document and before the lints that close the list. A caller that places its own, as
-     * a transformer and a collector, keeps that one.
+     * The same with what makes an older version of the API, what joins the links and what puts the workflows together
+     * among them: a new one of each, after everything that writes the document and before the lints that close the
+     * list. A caller that places its own, as a transformer and a collector, keeps that one. The lints are added too where
+     * the bundle says how each is set.
      *
      * @param  list<DocumentTransformer>  $transformers
      * @param  list<RouteNoteCollector>  $collectors
+     * @param  array<string, mixed>|null  $lint
      * @return array{list<DocumentTransformer>, list<RouteNoteCollector>}
      */
-    private static function joining(array $transformers, array $collectors): array
+    private static function joining(array $transformers, array $collectors, DeclaredVersions $versions, ?array $lint): array
     {
-        $joins = [ResponseLinkAssembly::class => new ResponseLinkAssembly, WorkflowAssembly::class => new WorkflowAssembly];
+        $joins = [
+            ApiVersionTransformer::class => new ApiVersionTransformer($versions, new ApiVersionHeader),
+            ResponseLinkAssembly::class => new ResponseLinkAssembly(new RenamedResponseMembers($versions)),
+            WorkflowAssembly::class => new WorkflowAssembly,
+        ];
         $at = 0;
         foreach ($transformers as $index => $transformer) {
             unset($joins[$transformer::class]);
@@ -200,8 +219,10 @@ final readonly class DocumentCompiler
         }
 
         $joins = array_values($joins);
+        $placed = array_map(static fn (DocumentTransformer $transformer): string => $transformer::class, $transformers);
+        $lints = array_values(array_filter($lint === null ? [] : DocumentLints::of($lint), static fn (DocumentTransformer $own): bool => ! in_array($own::class, $placed, true)));
 
-        return [[...array_slice($transformers, 0, $at), ...$joins, ...array_slice($transformers, $at)], [...$collectors, ...$joins]];
+        return [[...array_slice($transformers, 0, $at), ...$joins, ...array_slice($transformers, $at), ...$lints], [...$collectors, ...array_values(array_filter($joins, static fn (object $join): bool => $join instanceof RouteNoteCollector))]];
     }
 
     /**

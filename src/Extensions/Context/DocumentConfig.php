@@ -107,6 +107,9 @@ final readonly class DocumentConfig
         public array $raw = [],
         // Whether the application publishes no other document, so that what is missing here is nowhere else.
         public bool $isOnlyDocument = false,
+        // The hash of the settings as they were, where `$raw` is only a part of them: a facts bundle brings no more
+        // than the core reads.
+        private ?string $configHash = null,
     ) {}
 
     /** Apply the document's tag mapper (identity when none is configured). */
@@ -203,7 +206,7 @@ final readonly class DocumentConfig
      */
     public function hash(): string
     {
-        return $this->digestOf($this->shapingBag());
+        return $this->configHash ?? $this->digestOf($this->shapingBag());
     }
 
     /**
@@ -328,6 +331,7 @@ final readonly class DocumentConfig
             return [];
         }
 
+        $carried = array_fill_keys($carried, true);
         $groups = [];
         foreach ($tags as $tag) {
             if (isset($parented[$tag['name']])) {
@@ -336,7 +340,7 @@ final readonly class DocumentConfig
 
             $members = array_values(array_filter(
                 self::descendantTags($tag['name'], $children),
-                static fn (string $name): bool => in_array($name, $carried, true),
+                static fn (string $name): bool => isset($carried[$name]),
             ));
 
             if ($members !== []) {
@@ -353,9 +357,12 @@ final readonly class DocumentConfig
      */
     private static function descendantTags(string $name, array $children): array
     {
-        $out = [$name];
-        foreach ($children[$name] ?? [] as $child) {
-            $out = [...$out, ...self::descendantTags($child, $children)];
+        $out = [];
+        $next = [$name];
+        while ($next !== []) {
+            $tag = array_pop($next);
+            $out[] = $tag;
+            array_push($next, ...array_reverse($children[$tag] ?? []));
         }
 
         return $out;
@@ -453,7 +460,7 @@ final readonly class DocumentConfig
 
     /**
      * Keeps a `parent` only when it names a defined tag and does not close a cycle against the links
-     * already kept — walking up the accepted chain, which is acyclic by construction, decides that.
+     * already kept: its parent's topmost tag is then the tag itself, which has no parent yet.
      *
      * @param  list<TagEntry>  $tags
      * @return array{tags: list<TagEntry>, issues: list<array{tag: string, parent: string, cycle: bool}>}
@@ -466,8 +473,8 @@ final readonly class DocumentConfig
         }
 
         $issues = [];
-        /** @var array<string, string> $accepted child name → parent name */
-        $accepted = [];
+        /** @var array<string, string> $above child name → a tag above it, ever nearer the top */
+        $above = [];
 
         foreach ($tags as $index => $tag) {
             $parent = $tag['parent'] ?? null;
@@ -475,10 +482,10 @@ final readonly class DocumentConfig
                 continue;
             }
 
-            $cycle = $this->reachesTag($parent, $tag['name'], $accepted);
+            $cycle = self::topmost($parent, $above) === $tag['name'];
 
             if (! $cycle && isset($defined[$parent])) {
-                $accepted[$tag['name']] = $parent;
+                $above[$tag['name']] = $parent;
 
                 continue;
             }
@@ -491,24 +498,19 @@ final readonly class DocumentConfig
     }
 
     /**
-     * Whether walking up from `$from` through the accepted links reaches `$target` (`$from` itself
-     * counts — a tag parented to itself is the shortest cycle there is).
+     * The tag at the top of a chain. What it passes is pointed past its parent, so a long chain is walked once and not
+     * once for each tag in it.
      *
-     * @param  array<string, string>  $accepted
+     * @param  array<string, string>  $above
      */
-    private function reachesTag(string $from, string $target, array $accepted): bool
+    private static function topmost(string $tag, array &$above): string
     {
-        while (true) {
-            if ($from === $target) {
-                return true;
-            }
-
-            if (! isset($accepted[$from])) {
-                return false;
-            }
-
-            $from = $accepted[$from];
+        while (isset($above[$tag])) {
+            $above[$tag] = $above[$above[$tag]] ?? $above[$tag];
+            $tag = $above[$tag];
         }
+
+        return $tag;
     }
 
     /**

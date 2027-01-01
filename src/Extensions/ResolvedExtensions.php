@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Docuccino\Core\Extensions;
 
 use Composer\InstalledVersions;
+use Docuccino\Core\Diagnostics\Diagnostic;
 use Docuccino\Core\Extensions\Contracts\BuildReporter;
 use Docuccino\Core\Extensions\Contracts\DocumentTransformer;
 use Docuccino\Core\Extensions\Contracts\EnvironmentDigestContributor;
@@ -94,6 +95,8 @@ final readonly class ResolvedExtensions
      * @param  list<ErrorResponseFinalizer>  $errorResponseFinalizers  applied in order to every mapped error response
      * @param  list<ExceptionTranslator>  $exceptionTranslators  asked in order before a throw is rendered; the first answer wins
      * @param  list<BuildReporter>  $buildReporters  what reports once for the document
+     * @param  list<DocumentTransformer>  $ownTransformers  those of `$documentTransformers` that are the application's or an installed package's
+     * @param  list<Diagnostic>  $diagnostics  what an extension asks for and does not get
      */
     public function __construct(
         public array $routeResolvers = [],
@@ -113,6 +116,8 @@ final readonly class ResolvedExtensions
         public array $errorResponseFinalizers = [],
         public array $exceptionTranslators = [],
         public array $buildReporters = [],
+        public array $ownTransformers = [],
+        public array $diagnostics = [],
     ) {
         $byPhase = [];
         foreach ($operationExtensions as $extension) {

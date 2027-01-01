@@ -59,8 +59,8 @@ final readonly class OperationFragment
      * @param  array<string, array<string, list<string>>>  $notes  {@see RouteNotes} channel → key → values this route contributed to a document-level aggregate
      * @param  bool  $webhook  whether this operation is published under `webhooks` instead of `paths`, in which case {@see $path} is the webhook's name rather than a path template
      * @param  list<array<string, mixed>>|null  $facts
-     * @param  ?string  $host  the host the route is bound to, kept like {@see $handler} for a facts bundle alone
-     * @param  ?string  $handler  what answers it, as a reader of the application would name it
+     * @param  ?string  $host  the host the route is bound to
+     * @param  ?string  $handler  what answers it, as a reader of the application would name it, kept for a facts bundle alone
      */
     public function __construct(
         public string $path,
@@ -82,6 +82,25 @@ final readonly class OperationFragment
         public ?string $host = null,
         public ?string $handler = null,
     ) {}
+
+    /**
+     * The fragments in the order a document takes them in: each route by method, path and host, then the webhooks as
+     * they come. Where two contest one path and method the first is published, so this decides which, and not the
+     * order somebody found them in.
+     *
+     * @param  list<self>  $fragments
+     * @return list<self>
+     */
+    public static function inOrder(array $fragments): array
+    {
+        // A tilde sorts after every method, and what is alike keeps its order, as PHP sorts.
+        $order = array_map(static fn (self $fragment): string => $fragment->webhook
+            ? '~'
+            : strtoupper($fragment->method)." {$fragment->path}\0".strtolower($fragment->host ?? ''), $fragments);
+        asort($order, SORT_STRING);
+
+        return array_map(static fn (int $at): self => $fragments[$at], array_keys($order));
+    }
 
     /**
      * The same fragment with every component reference put through a rename map — what a warm cache

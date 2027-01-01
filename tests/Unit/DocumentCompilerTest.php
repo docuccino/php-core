@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Docuccino\Core\Diagnostics\Diagnostic;
+use Docuccino\Core\Document\Operation;
 use Docuccino\Core\Document\UirDocument;
 use Docuccino\Core\Emit\EmitOptions;
 use Docuccino\Core\Emit\Formats;
@@ -13,6 +14,7 @@ use Docuccino\Core\Extensions\Context\DocumentContext;
 use Docuccino\Core\Extensions\Contracts\DocumentTransformer;
 use Docuccino\Core\Extensions\Contracts\RouteNoteCollector;
 use Docuccino\Core\Extensions\Document\UirDocumentDraft;
+use Docuccino\Core\Extensions\Schema\ComponentRegistry;
 use Docuccino\Core\Facts\UnreadableBundleException;
 use Docuccino\Core\Links\OperationLinks;
 use Docuccino\Core\Links\RenamedMembers;
@@ -23,6 +25,7 @@ use Docuccino\Core\Overlay\OverlayDocument;
 use Docuccino\Core\Pipeline\Assembler;
 use Docuccino\Core\Pipeline\DocumentCompiler;
 use Docuccino\Core\Pipeline\GenerationResult;
+use Docuccino\Core\Pipeline\OperationFragment;
 use Docuccino\Core\SpecValidation\OpenApiMetaSchema;
 use Docuccino\Core\SpecValidation\Validator;
 
@@ -419,4 +422,31 @@ it('names the write that goes too deep', function () use ($sent, $settings, $com
     $write = ['fact' => 'openapi', 'affects' => 'query', 'producer' => 'shop', 'layer' => 'integration', 'target' => '/parameters/query:a/schema'.str_repeat('/properties/a', 10_000), 'value' => (object) []];
 
     expect(fn () => $compile($sent($operation([$write])), $settings()))->toThrow(UnreadableBundleException::class, 'operations[0].facts[0] nests more than 112 deep.');
+});
+
+/*
+ * Which of two operations is published, and what a report calls the other, may not turn on the order they were found
+ * in. So the expected order is written out here: by method, then path, then host, and the webhooks after them.
+ */
+it('takes operations in the same order, whatever order they were found in', function (): void {
+    $found = static fn (string $method, string $path, ?string $host = null, string $id = 'same', bool $webhook = false): OperationFragment => new OperationFragment(
+        $path, $method, Operation::fromArray(['operationId' => $id, 'x-docuccino' => ['id' => "op:{$method}{$path}{$host}"], 'responses' => ['200' => ['description' => 'OK']]]), strtoupper($method)." {$host}{$path}", webhook: $webhook, host: $host,
+    );
+    $expected = [
+        $found('get', '/a/{x}'), $found('get', '/a/{y}'), $found('get', '/b'), $found('get', '/b', 'a.example'), $found('get', '/b', 'B.example'),
+        $found('patch', '/a'), $found('put', '/a'), $found('post', 'z', webhook: true), $found('post', 'b', webhook: true),
+    ];
+    $compile = static function (array $fragments): array {
+        $result = (new DocumentCompiler(new Assembler('docuccino/go'), new Validator, '0.0.0'))->compile(new DocumentConfig('default', ['title' => 'a', 'version' => '1']), $fragments, new ComponentRegistry);
+
+        return [(new UirEmitter)->emit($result->document), array_map(static fn (Diagnostic $diagnostic): array => $diagnostic->toArray(), $result->diagnostics)];
+    };
+    // The webhooks keep the order they are in.
+    $turned = [...array_reverse(array_slice($expected, 0, 7)), ...array_slice($expected, 7)];
+    $messages = implode("\n", array_column($compile($turned)[1], 'message'));
+
+    expect(OperationFragment::inOrder($turned))->toBe($expected)
+        ->and(OperationFragment::inOrder([$expected[7], $expected[0], $expected[8]]))->toBe([$expected[0], $expected[7], $expected[8]])
+        ->and($compile($turned))->toBe($compile($expected))
+        ->and($messages)->toContain('GET /a/{y} is already held by GET /a/{x}', '"same" is claimed by both GET /a/{x} and PUT /a;');
 });

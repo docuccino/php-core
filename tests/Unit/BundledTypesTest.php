@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Docuccino\Core\Canonical\CanonicalJsonSerializer;
+use Docuccino\Core\Extensions\Context\DocumentConfig;
 use Docuccino\Core\Extensions\Schema\ComponentNames;
 use Docuccino\Core\Extensions\Schema\ComponentRegistry;
 use Docuccino\Core\Facts\FactsBundle;
@@ -275,7 +276,7 @@ it('says a type in the words any language has, and reads back the schema and the
     $components = new ComponentRegistry;
     $components->declareSchema('a', 'A', $schema, null, []);
     $sent = (new TypeDeclaration('A', $schema))->toArray($naming);
-    $read = FactsBundle::read($bundle(['a' => $sent]), enumNaming: $naming);
+    $read = FactsBundle::read($bundle(['a' => $sent]), new DocumentConfig('default', ['title' => 'A', 'version' => '1'], representation: ['enums' => ['naming' => $naming]]));
     $filed = new ComponentRegistry;
     $read->fileTypes($filed);
 
@@ -289,7 +290,7 @@ it('says a type in the words any language has, and reads back the schema and the
 it('sends whole a type that no words publish the same', function (array $schema, string $naming = 'names') use ($bundle): void {
     $sent = (new TypeDeclaration('A', $schema))->toArray($naming);
     $filed = new ComponentRegistry;
-    FactsBundle::read($bundle(['a' => $sent]), enumNaming: $naming)->fileTypes($filed);
+    FactsBundle::read($bundle(['a' => $sent]), new DocumentConfig('default', ['title' => 'A', 'version' => '1'], representation: ['enums' => ['naming' => $naming]]))->fileTypes($filed);
 
     expect(array_keys($sent))->toBe(['name', 'schema'])
         ->and($filed->schemas()['a'])->toEqual($schema);
@@ -317,7 +318,7 @@ it('spells the names of an enum as the document does, however deep they are', fu
         'list' => ['name' => 'List', 'type' => $list],
         'object' => ['name' => 'Object', 'fields' => [['name' => 'a', 'type' => ['kind' => 'union', 'members' => [$map, ['kind' => 'null']]], 'presence' => 'required']]],
         'sent' => ['name' => 'Sent', 'schema' => ['enum' => ['a'], 'x-enumNames' => ['Ay']]],
-    ]), enumNaming: $naming)->fileTypes($filed);
+    ]), new DocumentConfig('default', ['title' => 'A', 'version' => '1'], representation: ['enums' => ['naming' => $naming]]))->fileTypes($filed);
 
     $enum = ['type' => 'string', 'enum' => ['a'], ...$names];
     $listed = ['type' => 'array', 'items' => $enum];

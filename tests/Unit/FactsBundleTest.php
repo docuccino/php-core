@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Docuccino\Core\Draft\OperationDraft;
+use Docuccino\Core\Extensions\Context\DocumentConfig;
 use Docuccino\Core\Facts\FactsBundle;
 use Docuccino\Core\Facts\ParameterFact;
 use Docuccino\Core\Facts\UnreadableBundleException;
@@ -453,7 +454,7 @@ it('leaves out an operation whose facts are not what it says of itself', functio
         $facts = array_map(static fn (array $fact): array => ['affects' => 'security', 'producer' => 'integration:links', 'layer' => 'integration', ...$fact], $facts);
         $said = array_filter(['security' => $security, 'authorization' => $authorization], static fn (mixed $member): bool => $member !== null);
         $bundle['operations'][0] = ['method' => 'GET', 'path' => '/a', 'handler' => 'a', ...$said, 'facts' => $facts];
-    }), $document);
+    }), new DocumentConfig('default', ['title' => 'A', 'version' => '1'], security: array_filter(['document' => $document], is_array(...))));
 
     expect($read->facts('GET', '/a') === null)->toBe($wrong !== null)
         ->and($read->problems())->toBe($wrong === null ? [] : ['operations[0].'.$wrong]);

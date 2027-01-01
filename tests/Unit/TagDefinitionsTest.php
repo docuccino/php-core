@@ -316,3 +316,22 @@ it('lists in a group only the tags an operation carries', function (): void {
         // Reporting leads to no operation at all, so there is no group to draw.
     ]);
 });
+
+/** Settings can come from somebody else's bundle. Walking up from each tag took 53 seconds for this many. */
+it('reads a long chain of parents in one walk', function (): void {
+    $count = 100_000;
+    $chain = array_map(static fn (int $tag): array => ['name' => sprintf('t%06d', $tag), 'parent' => sprintf('t%06d', ($tag + 1) % $count)], range(0, $count - 1));
+    $config = tagConfig($chain);
+
+    $start = hrtime(true);
+    $issues = $config->tagParentIssues();
+    $groups = $config->tagGroups(array_column($chain, 'name'));
+    $seconds = (hrtime(true) - $start) / 1e9;
+
+    // The last one closes the circle, so it is the top of them all.
+    expect($issues)->toBe([['tag' => 't099999', 'parent' => 't000000', 'cycle' => true]])
+        ->and($groups)->toHaveCount(1)
+        ->and($groups[0]['name'])->toBe('t099999')
+        ->and($groups[0]['tags'])->toBe(array_reverse(array_column($chain, 'name')))
+        ->and($seconds)->toBeLessThan(10);
+});

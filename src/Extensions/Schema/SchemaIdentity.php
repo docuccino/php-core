@@ -9,6 +9,7 @@ use Docuccino\Attributes\SchemaId;
 use Docuccino\Attributes\SchemaName;
 use Docuccino\Core\Diagnostics\Diagnostic;
 use Docuccino\Core\Diagnostics\Severity;
+use Docuccino\Core\Identity\IdentityGenerator;
 use Docuccino\Core\Provenance\ClassNames;
 use Docuccino\Core\Support\NameList;
 use ReflectionClass;
@@ -167,9 +168,7 @@ final class SchemaIdentity
      */
     public static function publishedId(string $fqcn, string $facet = ''): string
     {
-        $id = self::id($fqcn) ?? $fqcn;
-
-        return $facet === '' ? $id : $id.'#'.$facet;
+        return IdentityGenerator::facetId(self::id($fqcn) ?? $fqcn, $facet);
     }
 
     /**

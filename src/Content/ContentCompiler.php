@@ -14,6 +14,7 @@ use FilesystemIterator;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use SplFileInfo;
+use UnexpectedValueException;
 
 /**
  * Reads a document's `content.dir` markdown tree into a framework-neutral {@see CompiledContent} —
@@ -65,7 +66,18 @@ final readonly class ContentCompiler
 
         $pages = [];
         $diagnostics = [];
-        foreach ($this->markdownFiles($dir) as $absolute) {
+        try {
+            $files = $this->markdownFiles($dir);
+        } catch (UnexpectedValueException) {
+            // What the iterator throws where it may not open a directory, this one or one below it.
+            return [new CompiledContent, [new Diagnostic(
+                severity: Severity::Warning,
+                code: 'content.dir-unreadable',
+                message: sprintf('The content directory "%s", or one inside it, could not be read, so no pages were compiled.', $configured),
+                help: 'Give the user that builds the document permission to read it.',
+            )]];
+        }
+        foreach ($files as $absolute) {
             [$page, $pageDiagnostics] = $this->compilePage($absolute, $dir, $prefix);
             $pages[] = $page;
             $diagnostics = [...$diagnostics, ...$pageDiagnostics];

@@ -32,12 +32,9 @@ use Throwable;
  * Merges operation fragments into a UIR document array: places operations under their path and method
  * (or, for a webhook, under its name in `webhooks`), hoists and identifies components, stamps document
  * identity + generator metadata, applies overlays and document transformers, then computes the content
- * hash. Two operations contesting one slot — duplicate identities, or a path and method a fragment
- * already holds, where paths differing only by parameter names are one path — are error diagnostics, and the first claimant keeps the slot; nothing is ever
- * silently overwritten. "First" is a content order and not an arrival one, which is what the second
- * obligation of docs/design/uir-and-extensions.md §2 "A contested published slot" requires: the caller
- * hands the fragments over sorted by method, URI and host. A document transformer that throws is an error diagnostic too, never an
- * exception out of the build ({@see transformerFailed()}).
+ * hash. Two operations contesting one slot, or one identity, are an error diagnostic and the first keeps it
+ * ({@see PublishedOperations}). A document transformer that throws is one too, never an exception out of the
+ * build ({@see transformerFailed()}).
  *
  * @internal
  */
@@ -82,17 +79,14 @@ final class Assembler
         /** @var list<Diagnostic> $diagnostics */
         $diagnostics = [];
 
-        $paths = $this->buildPaths(self::under($fragments, webhooks: false), $diagnostics);
-        $webhooks = $this->buildWebhooks(self::under($fragments, webhooks: true), $diagnostics);
+        $published = PublishedOperations::of($fragments, $this->identity);
+        $this->reportRefused($published, $diagnostics);
+        $this->reportDuplicateIdentities($published, $diagnostics);
 
-        // Before anything is named: what no published operation reaches is not published, so a cold build
-        // agrees with a warm one, which never re-registers it. Overlays and transformers come later and
-        // keep what they leave behind.
-        $components->retain(ComponentNames::reached([
-            'paths' => $paths,
-            'webhooks' => $webhooks,
-            'components' => ['schemas' => $components->schemas(), 'responses' => $components->responses()],
-        ]));
+        // Overlays and transformers come later and keep what they leave behind.
+        $published->retainIn($components);
+        $paths = PublishedOperations::byPath($published->routes);
+        $webhooks = PublishedOperations::byPath($published->webhooks);
 
         $componentSchemas = $this->buildComponents($components);
 
@@ -291,115 +285,11 @@ final class Assembler
         return array_map(strval(...), array_keys($carried));
     }
 
-    /**
-     * @param  list<OperationFragment>  $fragments
-     * @param  list<Diagnostic>  $diagnostics
-     * @return array<string, array<string, mixed>>
-     */
-    private function buildPaths(array $fragments, array &$diagnostics): array
+    /** @param  list<Diagnostic>  $diagnostics */
+    private function reportRefused(PublishedOperations $published, array &$diagnostics): void
     {
-        $paths = [];
-        $seenIds = [];
-        /** @var array<string, array<string, array{signature: string, path: string}>> $claimed */
-        $claimed = [];
-
-        foreach ($fragments as $fragment) {
-            // Paths that differ only by their parameters' names are one path to OpenAPI ("MUST NOT
-            // exist"), so they are one slot here too: `/users/{user}` and `/users/{id}` cannot both be
-            // published, and the second is reported rather than emitted.
-            $slot = $this->identity->normalizePathTemplate($fragment->path);
-            $holder = $claimed[$slot][$fragment->method] ?? null;
-            if ($holder !== null) {
-                $renamed = $holder['path'] !== $fragment->path;
-                $diagnostics[] = new Diagnostic(
-                    severity: Severity::Error,
-                    code: 'route.operation-collision',
-                    message: $renamed
-                        ? sprintf(
-                            'OpenAPI documents one operation per path and method, and a path differing only by its parameters\' names is the same path: %s %s is already held by %s at %s; this route is not in the document.',
-                            strtoupper($fragment->method),
-                            $fragment->path,
-                            $holder['signature'],
-                            $holder['path'],
-                        )
-                        : sprintf(
-                            'OpenAPI documents one operation per path and method, and %s %s is already held by %s; this route is not in the document.',
-                            strtoupper($fragment->method),
-                            $fragment->path,
-                            $holder['signature'],
-                        ),
-                    routeSignature: $fragment->routeSignature,
-                    // Two routes with the SAME signature are one route registered twice, and telling
-                    // that author about hosts is advice about something they do not have.
-                    help: match (true) {
-                        $renamed => 'Give one of them a path that differs by more than a parameter name.',
-                        $holder['signature'] === $fragment->routeSignature => 'The same route is registered twice — remove one of the registrations.',
-                        default => 'Routes that differ only by host are separate APIs to a reader: give each host its own document and filter the routes into it.',
-                    },
-                );
-
-                continue;
-            }
-
-            // Only reached from a slot of its own, so what repeats here is an identity two different
-            // operations were given, which leaves a semantic diff unable to tell them apart.
-            $operationId = $fragment->operation->docuccino?->id;
-            $sharedWith = $operationId === null ? null : ($seenIds[$operationId] ?? null);
-            if ($sharedWith !== null) {
-                $diagnostics[] = new Diagnostic(
-                    severity: Severity::Error,
-                    code: 'route.duplicate-operation',
-                    message: sprintf(
-                        'Two routes resolve to the same operation identity (%s): %s and %s, so a semantic diff pairs the two as one operation.',
-                        $operationId,
-                        $sharedWith,
-                        $fragment->path,
-                    ),
-                    routeSignature: $fragment->routeSignature,
-                    help: 'Give each operation an identity of its own.',
-                );
-            }
-            if ($operationId !== null) {
-                $seenIds[$operationId] ??= $fragment->path;
-            }
-
-            $claimed[$slot][$fragment->method] = ['signature' => $fragment->routeSignature, 'path' => $fragment->path];
-            $paths[$fragment->path][$fragment->method] = $fragment->operation->toArray();
-        }
-
-        return $paths;
-    }
-
-    /**
-     * The fragments published under one heading. A webhook is an operation the API promises to CALL,
-     * so it travels as a fragment like any other and is separated here rather than in a second pipeline.
-     *
-     * @param  list<OperationFragment>  $fragments
-     * @return list<OperationFragment>
-     */
-    private static function under(array $fragments, bool $webhooks): array
-    {
-        return array_values(array_filter($fragments, static fn (OperationFragment $f): bool => $f->webhook === $webhooks));
-    }
-
-    /**
-     * The `webhooks` map: the same first-claimant-wins rule as {@see buildPaths()}, over a NAME rather
-     * than a path template. There is no identity-sharing check to make — a webhook name is published
-     * verbatim, so two of them are the same slot or they are different ones.
-     *
-     * @param  list<OperationFragment>  $fragments
-     * @param  list<Diagnostic>  $diagnostics
-     * @return array<string, array<string, mixed>>
-     */
-    private function buildWebhooks(array $fragments, array &$diagnostics): array
-    {
-        $webhooks = [];
-        /** @var array<string, array<string, string>> $claimed */
-        $claimed = [];
-
-        foreach ($fragments as $fragment) {
-            $holder = $claimed[$fragment->path][$fragment->method] ?? null;
-            if ($holder !== null) {
+        foreach ($published->refused as [$fragment, $holder]) {
+            if ($fragment->webhook) {
                 $diagnostics[] = new Diagnostic(
                     severity: Severity::Error,
                     code: 'webhook.operation-collision',
@@ -407,7 +297,7 @@ final class Assembler
                         'The webhook "%s" already documents %s from %s; this one is not in the document.',
                         $fragment->path,
                         strtoupper($fragment->method),
-                        $holder,
+                        $holder->routeSignature,
                     ),
                     routeSignature: $fragment->routeSignature,
                     help: 'Give one of them a name of its own, or a method the other does not use.',
@@ -416,11 +306,66 @@ final class Assembler
                 continue;
             }
 
-            $claimed[$fragment->path][$fragment->method] = $fragment->routeSignature;
-            $webhooks[$fragment->path][$fragment->method] = $fragment->operation->toArray();
+            $renamed = $holder->path !== $fragment->path;
+            $diagnostics[] = new Diagnostic(
+                severity: Severity::Error,
+                code: 'route.operation-collision',
+                message: $renamed
+                    ? sprintf(
+                        'OpenAPI documents one operation per path and method, and a path differing only by its parameters\' names is the same path: %s %s is already held by %s at %s; this route is not in the document.',
+                        strtoupper($fragment->method),
+                        $fragment->path,
+                        $holder->routeSignature,
+                        $holder->path,
+                    )
+                    : sprintf(
+                        'OpenAPI documents one operation per path and method, and %s %s is already held by %s; this route is not in the document.',
+                        strtoupper($fragment->method),
+                        $fragment->path,
+                        $holder->routeSignature,
+                    ),
+                routeSignature: $fragment->routeSignature,
+                // Two routes with the SAME signature are one route registered twice, and telling
+                // that author about hosts is advice about something they do not have.
+                help: match (true) {
+                    $renamed => 'Give one of them a path that differs by more than a parameter name.',
+                    $holder->routeSignature === $fragment->routeSignature => 'The same route is registered twice — remove one of the registrations.',
+                    default => 'Routes that differ only by host are separate APIs to a reader: give each host its own document and filter the routes into it.',
+                },
+            );
         }
+    }
 
-        return $webhooks;
+    /**
+     * Each published route has a slot of its own, so what repeats here is an identity two different operations were
+     * given, which leaves a semantic diff unable to tell them apart. A webhook's comes from its name, which is its slot.
+     *
+     * @param  list<Diagnostic>  $diagnostics
+     */
+    private function reportDuplicateIdentities(PublishedOperations $published, array &$diagnostics): void
+    {
+        $seen = [];
+        foreach ($published->routes as $fragment) {
+            $operationId = $fragment->operation->docuccino?->id;
+            if ($operationId === null) {
+                continue;
+            }
+            if (isset($seen[$operationId])) {
+                $diagnostics[] = new Diagnostic(
+                    severity: Severity::Error,
+                    code: 'route.duplicate-operation',
+                    message: sprintf(
+                        'Two routes resolve to the same operation identity (%s): %s and %s, so a semantic diff pairs the two as one operation.',
+                        $operationId,
+                        $seen[$operationId],
+                        $fragment->path,
+                    ),
+                    routeSignature: $fragment->routeSignature,
+                    help: 'Give each operation an identity of its own.',
+                );
+            }
+            $seen[$operationId] ??= $fragment->path;
+        }
     }
 
     /**
